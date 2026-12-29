@@ -54,6 +54,7 @@ bool Farm::update(Time time) noexcept
 {
     // We really don't want the building update()
     bool updated = Unit::update(time); // NOLINT
+    checkConstructionDone();
 
     if (util::floatsEquals(resources[genie::ResourceType::FoodStorage], 0)) {
         setTerrain(FarmDead);

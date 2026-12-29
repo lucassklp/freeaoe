@@ -108,6 +108,10 @@ else()
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffast-math")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -pedantic -Wno-sign-compare -Wno-unused-parameter")
 
+    # genieutils' Logger.h uses uint8_t without including <cstdint>, which
+    # recent GCC versions no longer pull in implicitly
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include cstdint")
+
     set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O2")
     set(CMAKE_CXX_FLAGS_INIT "${CMAKE_CXX_FLAGS_INIT} -O2")
 
@@ -117,7 +121,7 @@ else()
     find_package(ZLIB)
 endif()
 
-find_package(SFML COMPONENTS system window graphics REQUIRED)
+find_package(SFML COMPONENTS system window graphics network REQUIRED)
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_definitions(-Wno-nested-anon-types)
@@ -245,6 +249,7 @@ set(MECHANICS_SRC
     src/mechanics/UnitFactory.h
     src/mechanics/UnitManager.cpp
     src/mechanics/UnitManager.h
+    src/mechanics/UnitCommandSink.h
     src/mechanics/Unit.cpp
     src/mechanics/Unit.h
     src/mechanics/Missile.cpp
@@ -262,6 +267,8 @@ set(ACTIONS_SRC
     src/actions/IAction.h
     src/actions/ActionAttack.cpp
     src/actions/ActionAttack.h
+    src/actions/ActionConvert.cpp
+    src/actions/ActionConvert.h
     src/actions/ActionBuild.cpp
     src/actions/ActionBuild.h
     src/actions/ActionGather.cpp
@@ -291,31 +298,8 @@ set(RENDER_SRC
     src/render/UnitsRenderer.h
     )
 
-set(SERVER_SRC
-    src/server/GameServer.cpp
-    )
-
 set(SETTINGS_SRC
     src/settings/input.cpp
-    )
-
-set(COMMUNICATION_SRC
-    src/client/GameClient.cpp
-    src/client/GameClient.h
-    src/communication/TunnelToClient.cpp
-    src/communication/TunnelToClient.h
-    src/communication/TunnelToServer.cpp
-    src/communication/TunnelToServer.h
-    src/communication/UnitStatus.cpp
-    src/communication/UnitStatus.h
-    src/communication/commands/CommandMove.cpp
-    src/communication/commands/CommandMove.h
-    src/communication/commands/CommandSpawn.cpp
-    src/communication/commands/CommandSpawn.h
-    src/communication/tunnels/LocalTunnelToClient.cpp
-    src/communication/tunnels/LocalTunnelToClient.h
-    src/communication/tunnels/LocalunnelToServer.cpp
-    src/communication/tunnels/LocalunnelToServer.h
     )
 
 set(UNSORTED_SRC
@@ -365,8 +349,31 @@ set(DEBUG_SRC
     src/debug/AllunitsGameSample.h
     src/debug/BasicGameSample.cpp
     src/debug/BasicGameSample.h
+    src/debug/DuelGameSample.cpp
+    src/debug/DuelGameSample.h
+    src/debug/GeneratedMapGame.cpp
+    src/debug/GeneratedMapGame.h
     src/debug/SampleGameFactory.cpp
     src/debug/SampleGameFactory.h
+    )
+
+# Network games: UDP server and client, see doc/net-api.md
+set(NET_SRC
+    src/net/ActionLog.cpp
+    src/net/ActionLog.h
+    src/net/CommandExecutor.cpp
+    src/net/CommandExecutor.h
+    src/net/NetChannel.cpp
+    src/net/NetChannel.h
+    src/net/NetClient.cpp
+    src/net/NetClient.h
+    src/net/NetMode.h
+    src/net/NetProtocol.cpp
+    src/net/NetProtocol.h
+    src/net/NetServer.cpp
+    src/net/NetServer.h
+    src/net/SnapshotBuilder.cpp
+    src/net/SnapshotBuilder.h
     )
 
 set(ENGINE_SRC
@@ -389,12 +396,14 @@ set(ENGINE_SRC
     ${SETTINGS_SRC}
     ${DEBUG_SRC}
     ${EDITOR_SRC}
+    ${NET_SRC}
     )
 
 set(ALL_LIBRARIES
     sfml-system
     sfml-window
     sfml-graphics
+    sfml-network
     genieutils
     ${EXTRA_LIBS}
 #    SDL2::SDL2
@@ -409,12 +418,20 @@ add_executable(freeaoe src/main.cpp $<TARGET_OBJECTS:freeaoe_common>)
 target_link_libraries(freeaoe ${ALL_LIBRARIES})
 install(TARGETS freeaoe DESTINATION bin)
 
+# Generates a map and writes a preview picture, without starting the game
+add_executable(mapgen src/tools/mapgen/main.cpp $<TARGET_OBJECTS:freeaoe_common>)
+target_link_libraries(mapgen ${ALL_LIBRARIES})
+
 if (BUILD_TESTS)
     add_executable(test src/test/main.cpp $<TARGET_OBJECTS:freeaoe_common>)
     target_link_libraries(test ${ALL_LIBRARIES})
 
     add_executable(ai-test src/test/ai-test.cpp $<TARGET_OBJECTS:freeaoe_common>)
     target_link_libraries(ai-test ${ALL_LIBRARIES})
+
+    # Protocol, team vision, command checks and conversion; needs the game data like the other tests
+    add_executable(net-test src/test/net-test.cpp $<TARGET_OBJECTS:freeaoe_common>)
+    target_link_libraries(net-test ${ALL_LIBRARIES})
 endif()
 
 if (ENABLE_SANITIZERS)

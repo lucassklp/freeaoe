@@ -154,6 +154,19 @@ Task UnitActionHandler::findMatchingTask(const std::shared_ptr<Player> &ownPlaye
     // Try more generic targeting
     for (const Task &task : potentials) {
         const genie::Task *action = task.data;
+
+        // Monks: any living unit of someone we're not allied with
+        if (action->ActionType == genie::ActionType::Convert) {
+            if (ownPlayer->playerId == target->playerId() || ownPlayer->isAllied(target->playerId())) {
+                continue;
+            }
+            if (target->data()->Type < genie::Unit::CombatantType || target->isBuilding()) {
+                continue;
+            }
+            matched = task;
+            break;
+        }
+
         if (action->ActionType != genie::ActionType::Combat) {
             continue;
         }
@@ -217,6 +230,9 @@ Task UnitActionHandler::checkForAutoTargets()
                 }
 
                 if (other->id == m_unit->id) {
+                    continue;
+                }
+                if (other->garrisonedIn.lock()) {
                     continue;
                 }
                 if (other->playerId() == UnitManager::GaiaID) {

@@ -32,6 +32,8 @@
 #include <vector>
 
 class GameState;
+class INetMode;
+struct VisibilityMap;
 class Map;
 class MapRenderer;
 class ActionPanel;
@@ -71,7 +73,8 @@ public:
     Engine();
     virtual ~Engine();
 
-    bool setup(const std::shared_ptr<genie::ScnFile> &scenario = nullptr);
+    /// netMode: run as a network server or client (see net/NetMode.h), nullptr for single player
+    bool setup(const std::shared_ptr<genie::ScnFile> &scenario = nullptr, const std::shared_ptr<INetMode> &netMode = nullptr);
     void start();
 
     void addMessage(const std::string &message);
@@ -80,6 +83,7 @@ private:
     void showStartScreen();
     void loadTopButtons();
     void loadUiOverlay();
+    void applyWindowOptions(const Size &uiSize);
     void drawUi();
     void drawEntities(const std::shared_ptr<Map> &map);
     bool updateCamera(const std::shared_ptr<GameState> &state);
@@ -90,6 +94,8 @@ private:
     bool handleMouseRelease(const sf::Event &event, const std::shared_ptr<GameState> &state);
     void showMenu();
     bool updateUi(const std::shared_ptr<GameState> &state);
+    std::shared_ptr<VisibilityMap> displayedVisibility(const std::shared_ptr<GameState> &state) const;
+    bool updateNetStatus();
 
     std::shared_ptr<sf::RenderWindow> renderWindow_;
     std::shared_ptr<SfmlRenderTarget> renderTarget_;
@@ -101,6 +107,10 @@ private:
     StateManager state_manager_;
 
     Drawable::Text::Ptr m_resultOverlay;
+
+    std::shared_ptr<INetMode> m_netMode;
+    std::shared_ptr<VisibilityMap> m_shownVisibility;
+    Drawable::Text::Ptr m_netStatus;
 
     Drawable::Text::Ptr fps_label_;
     std::vector<std::unique_ptr<IconButton>> m_buttons;

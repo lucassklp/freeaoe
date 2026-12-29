@@ -31,6 +31,9 @@ public:
     const genie::Tech &tech(const uint16_t id) const;
     const std::unordered_map<uint16_t, genie::Tech> &availableTechs() const { return m_techs; }
 
+    /// Id of a tech owned by this civilization (from researchAvailableAt()), -1 if unknown
+    int techId(const genie::Tech *tech) const;
+
     const std::vector<const genie::Unit *> &swappableUnits(const uint16_t taskSwapGroup) const;
 
     const ResourceMap &startingResources() const { return m_startingResources; }
@@ -41,6 +44,12 @@ public:
 
     void applyTechEffect(const genie::EffectCommand &effect);
     void enableUnit(const uint16_t id);
+    /// The engine replaces the unit type in place, so the id (that train
+    /// locations, research locations etc. use) stays the same
+    bool upgradeUnitInPlace(const uint16_t fromId, const uint16_t toId);
+    /// The id that units of this type really have: after an in-place upgrade
+    /// from A to B, buildings keep A, so a later upgrade from B has to go to A
+    uint16_t inPlaceId(const uint16_t id) const;
     void applyUnitAttributeModifier(const genie::EffectCommand &effect);
 
     // This seems so wrong, but meh
@@ -61,6 +70,8 @@ private:
     std::vector<genie::Unit> m_unitsData;
 
     std::unordered_map<uint16_t, genie::Tech> m_techs;
+    /// Id a building was upgraded to in place -> the id it kept
+    std::unordered_map<uint16_t, uint16_t> m_upgradedInPlace;
     ResourceMap m_startingResources;
 };
 

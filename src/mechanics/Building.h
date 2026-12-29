@@ -39,20 +39,40 @@ struct Building : public Unit
     size_t productionQueueLength() const noexcept { return m_productionQueue.size() + (m_currentProduct != nullptr ? 1 : 0); }
 
     bool isResearching() const noexcept { return m_currentProduct && m_currentProduct->type == Product::Research; }
+    bool isResearchQueued(const genie::Tech *tech) const noexcept;
     bool isProducing() const noexcept { return productionQueueLength() > 0; }
     int productIcon(size_t index) noexcept;
+    bool productIsResearch(size_t index) const noexcept;
+    void checkConstructionDone() noexcept { applyBuildingTechs(); }
     std::string currentProductName() noexcept;
     float productionProgress() const noexcept;
+    /// Unit id or tech id of what is being produced now, -1 when idle
+    int currentProductId() const noexcept;
 
     bool update(Time time) noexcept override;
 
     void setPosition(const MapPos &pos, const bool initial = false) override;
 
-    MapPos waypoint;
+    /// Where the trained units walk to after they come out
+    void setGatherPoint(const MapPos &pos) noexcept { m_gatherPoint = pos; m_hasGatherPoint = true; }
+    bool hasGatherPoint() const noexcept { return m_hasGatherPoint; }
+    const MapPos &gatherPoint() const noexcept { return m_gatherPoint; }
 
     static bool canPlace(const MapPos &pos, const MapPtr &map, const genie::Unit *data);
 
 private:
+    MapPos m_gatherPoint;
+    bool m_hasGatherPoint = false;
+
+    /// The "building X built" techs (needed for the ages etc.), only once it is done
+    void applyBuildingTechs() noexcept;
+
+    /// Closest free spot just outside the building, for new units
+    MapPos findSpawnPosition(const genie::Unit &unitData) const noexcept;
+    bool m_buildingTechsApplied = false;
+
+    float productionTime() const noexcept;
+
     void finalizeUnit() noexcept;
     void finalizeResearch() noexcept;
     void attemptStartProduction() noexcept;

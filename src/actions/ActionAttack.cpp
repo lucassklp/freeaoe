@@ -29,7 +29,11 @@ ActionAttack::ActionAttack(const Unit::Ptr &attacker, const Task &task) :
         return;
     }
     m_targetPosition = target->position();
-    if (target->playerId() == attacker->playerId()) {
+    if (attacker->playerId() == UnitManager::GaiaID && attacker->data()->Speed > 0.f) {
+        m_returnsHome = true;
+        m_homePosition = attacker->position();
+    }
+    if (target->playerId() == attacker->playerId() && !target->isHuntable()) {
         m_targetUnit.reset();
     }
     const int attackGraphic = attacker->data()->Combat.AttackGraphic;
@@ -43,6 +47,19 @@ ActionAttack::ActionAttack(const Unit::Ptr &attacker, const MapPos &targetPos, c
     m_targetPosition(targetPos),
     m_attackGround(true)
 {
+}
+
+void ActionAttack::returnHome(const Unit::Ptr &unit)
+{
+    if (!m_returnsHome || !unit->isAlive()) {
+        return;
+    }
+    m_returnsHome = false;
+
+    if (unit->position().distance(m_homePosition) < Constants::TILE_SIZE) {
+        return;
+    }
+    unit->actions.queueAction(ActionMove::moveUnitTo(unit, m_homePosition));
 }
 
 IAction::UnitState ActionAttack::unitState() const
@@ -65,6 +82,15 @@ IAction::UpdateResult ActionAttack::update(Time time)
     Unit::Ptr targetUnit = m_targetUnit.lock();
     if (!targetUnit && !m_attackGround) { // we lost our target unit, and we're not attacking the ground
         DBG << "Target unit gone";
+        returnHome(unit);
+        return IAction::UpdateResult::Completed;
+    }
+
+    // Can't hit what is inside a building
+    if (targetUnit && targetUnit->garrisonedIn.lock()) {
+        DBG << "Target got garrisoned";
+        m_targetUnit.reset();
+        returnHome(unit);
         return IAction::UpdateResult::Completed;
     }
 
@@ -204,7 +230,8 @@ void ActionAttack::spawnMissiles(const Unit::Ptr &source, const int unitId, cons
 //    if (source->data()->Creatable.TotalProjectiles > 1) {
 //        widthDispersion = spawnArea[0] * Constants::TILE_SIZE / source->data()->Creatable.TotalProjectiles;
 //    }
-    for (int i=0; i<missilesUnitCanFire(source); i++) {
+    const int missileCount = missilesUnitCanFire(source);
+    for (int i=0; i<missileCount; i++) {
         MapPos individualTarget = m_targetPosition;
         if (targetUnit) {
 //            individualTarget.z += targetUnit->tallness() / 2;
@@ -238,5 +265,13 @@ bool ActionAttack::unitFiresMissiles(const Unit::Ptr &unit)
 
 int ActionAttack::missilesUnitCanFire(const Unit::Ptr &source)
 {
-    return std::min(int(source->data()->Creatable.TotalProjectiles), source->data()->Creatable.MaxTotalProjectiles - source->activeMissiles);
+    // Only archer-like units have these set, others (e. g. the hunter throwing
+    // spears) have 0 but still fire one at a time
+    int perShot = std::max(int(source->data()->Creatable.TotalProjectiles), 1);
+    // Siege with area damage (the mangonel has 6 here) throws one rock per shot
+    if (source->data()->Combat.BlastWidth > 0.f) {
+        perShot = 1;
+    }
+    const int maxInFlight = source->data()->Creatable.MaxTotalProjectiles > 0 ? source->data()->Creatable.MaxTotalProjectiles : perShot;
+    return std::min(perShot, maxInFlight - source->activeMissiles);
 }

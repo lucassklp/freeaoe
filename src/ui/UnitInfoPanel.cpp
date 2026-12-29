@@ -184,14 +184,18 @@ bool UnitInfoPanel::handleEvent(sf::Event event)
     }
 
     Unit::Ptr clickedUnit = m_unitButtons[clickedButton].unit;
+    std::shared_ptr<UnitManager> unitManager = m_unitManager.lock();
 
     if (building && !building->garrisonedUnits.empty()) {
+        if (unitManager && unitManager->commandSink()) {
+            unitManager->commandSink()->ungarrison(building, clickedUnit);
+            return true;
+        }
         if (building->ungarrison(clickedUnit)) {
             return true;
         }
     }
 
-    std::shared_ptr<UnitManager> unitManager = m_unitManager.lock();
     unitManager->setSelectedUnits({clickedUnit});
 
     return true;
@@ -548,7 +552,7 @@ void UnitInfoPanel::drawConstructionInfo(const std::shared_ptr<Building> &buildi
 {
     m_unitButtons.clear();
 
-    const Drawable::Image::Ptr &icon = building->isResearching() ? m_researchIcons.at(building->productIcon(0)) : m_unitIcons.at(building->productIcon(0));
+    const Drawable::Image::Ptr &icon = building->productIsResearch(0) ? m_researchIcons.at(building->productIcon(0)) : m_unitIcons.at(building->productIcon(0));
     const Size iconSize = icon->size;
     ScreenPos pos = rect().center();
     pos.x -= iconSize.width;
@@ -583,7 +587,7 @@ void UnitInfoPanel::drawConstructionInfo(const std::shared_ptr<Building> &buildi
     pos.x = rect().center().x - iconSize.width;
     pos.y = rect().center().y + iconSize.height / 2 + 4;
     for (size_t i = 1; i<building->productionQueueLength(); i++) {
-        const Drawable::Image::Ptr &productIcon = m_unitIcons.at(building->productIcon(i));
+        const Drawable::Image::Ptr &productIcon = building->productIsResearch(i) ? m_researchIcons.at(building->productIcon(i)) : m_unitIcons.at(building->productIcon(i));
         const Size productIconSize = productIcon->size;
 
         Button productButton;

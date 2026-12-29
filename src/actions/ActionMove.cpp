@@ -18,6 +18,8 @@
 
 #include "ActionMove.h"
 
+#include <cmath>
+
 #include "core/Logger.h"
 #include "core/Utility.h"
 #include "mechanics/Unit.h"
@@ -485,20 +487,23 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         newPos.y += std::sin(direction) * movement;
     }
 
+    // Blocked: slide along the obstacle, moving only along x or only along y
+    // towards the waypoint (moving sideways instead makes the unit go back
+    // and forth forever at corners)
     if (!isPassable(newPos.x, newPos.y)) {
-        DBG << "Wiggle left";
-        newPos = unitPosition;
-
-        newPos.x += std::cos(direction + M_PI_2) * movement;
-        newPos.y += std::sin(direction + M_PI_2) * movement;
-    }
-
-    if (!isPassable(newPos.x, newPos.y)) {
-        DBG << "Wiggle right";
-        newPos = unitPosition;
-
-        newPos.x += std::cos(direction - M_PI_2) * movement;
-        newPos.y += std::sin(direction - M_PI_2) * movement;
+        const float stepX = std::clamp(nextPos.x - unitPosition.x, -movement, movement);
+        const float stepY = std::clamp(nextPos.y - unitPosition.y, -movement, movement);
+        const MapPos alongX(unitPosition.x + stepX, unitPosition.y, unitPosition.z);
+        const MapPos alongY(unitPosition.x, unitPosition.y + stepY, unitPosition.z);
+        const bool canX = std::abs(stepX) > 0.01f && isPassable(alongX.x, alongX.y);
+        const bool canY = std::abs(stepY) > 0.01f && isPassable(alongY.x, alongY.y);
+        if (canX && (!canY || std::abs(stepX) >= std::abs(stepY))) {
+            DBG << "Slide along x";
+            newPos = alongX;
+        } else if (canY) {
+            DBG << "Slide along y";
+            newPos = alongY;
+        }
     }
 
     if (!isPassable(newPos.x, newPos.y)) {
@@ -532,7 +537,9 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
             return UpdateResult::Failed;
         } else {
             DBG << "found intermediary from" << unitPosition << "to" << nextPos;
-            m_path.insert(m_path.begin(), ++partial.begin(), partial.end());
+            // The path is walked from the back; the partial path is too, and
+            // its first point is nextPos, which is already the current back
+            m_path.insert(m_path.end(), ++partial.begin(), partial.end());
 
             m_prevTime = time;
 
@@ -803,8 +810,9 @@ std::vector<MapPos> ActionMove::findPath(MapPos start, MapPos end, int coarsenes
                     continue;
                 }
 
-                // We already came from there
-                if (nx == parent.x + parent.dx && ny == parent.y + parent.dy) {
+                // We already came from there: dx/dy is the step that led to
+                // the parent, so the cell behind it is parent - d
+                if (nx == parent.x - parent.dx && ny == parent.y - parent.dy) {
                     continue;
                 }
 
@@ -818,6 +826,13 @@ std::vector<MapPos> ActionMove::findPath(MapPos start, MapPos end, int coarsenes
                     visited.insert(position);
                     continue;
                 }
+
+                // Don't cut corners: a diagonal step needs both straight
+                // neighbours free, or the straight line clips the obstacle
+                if (dx && dy && (!isPassable((parent.x + dx) * coarseness, parent.y * coarseness, true) ||
+                                 !isPassable(parent.x * coarseness, (parent.y + dy) * coarseness, true))) {
+                    continue;
+                }
                 PathPoint pathPoint(nx, ny);
 
 
@@ -829,7 +844,7 @@ std::vector<MapPos> ActionMove::findPath(MapPos start, MapPos end, int coarsenes
                 }
 
                 pathPoint.dx = dx;
-                pathPoint.dy = dx;
+                pathPoint.dy = dy;
 
                 const int diagCost = 3;
                 const int straightCost = 2;
@@ -932,11 +947,15 @@ bool ActionMove::isPassable(const int x, const int y, const bool useCache) noexc
     size.x *= Constants::TILE_SIZE_F;
     size.y *= Constants::TILE_SIZE_F;
 
-    for (int dx = tileX-1; dx<=tileX+1; dx++) {
-        for (int dy = tileY-1; dy<=tileY+1; dy++) {
+    // Entities are only registered on the tile of their center, so to catch
+    // the footprint of big buildings (a town center is 4x4) look further out
+    const int buildingSearch = 3;
+    for (int dx = tileX-buildingSearch; dx<=tileX+buildingSearch; dx++) {
+        for (int dy = tileY-buildingSearch; dy<=tileY+buildingSearch; dy++) {
             if (IS_UNLIKELY(dx < 0 || dy < 0 || dx >= mapColumns || dy >= mapRows)) {
                 continue;
             }
+            const bool nearTile = std::abs(dx - tileX) <= 1 && std::abs(dy - tileY) <= 1;
             const std::vector<std::weak_ptr<Entity>> &entities = m_map->entitiesAt(dx, dy);
 
             for (size_t i=0; i<entities.size(); i++) {
@@ -949,24 +968,46 @@ bool ActionMove::isPassable(const int x, const int y, const bool useCache) noexc
                     continue;
                 }
 
-                if (otherUnit->data()->Size.z == 0) {
+                // Gates open for their owner's units
+                if (otherUnit->data()->Class == genie::Unit::Gate && otherUnit->playerId() == unit->playerId()) {
                     continue;
                 }
 
-                switch (otherUnit->data()->ObstructionType) {
+                int obstruction = otherUnit->data()->ObstructionType;
+
+                // A town center is a passable base unit with the solid parts as
+                // annexes (which are not on the map), so the base has to block
+                if (!otherUnit->annexes.empty() && otherUnit->data()->Type >= genie::Unit::BuildingType &&
+                        otherUnit->data()->Class != genie::Unit::Farm) {
+                    obstruction = genie::Unit::BuildingObstruction;
+                } else if (otherUnit->data()->Size.z == 0) {
+                    continue;
+                }
+
+                const bool solidFootprint = obstruction == genie::Unit::BuildingObstruction || obstruction == genie::Unit::MountainObstruction;
+                if (!nearTile && !solidFootprint) {
+                    continue;
+                }
+
+                switch (obstruction) {
                 case genie::Unit::PassableObstruction:
                 case genie::Unit::PassableObstruction2:
                 case genie::Unit::PassableNoOutlineObstruction:
                     continue;
                 case genie::Unit::BuildingObstruction:
-                case genie::Unit::MountainObstruction: // TOOD:  apparently uses the selection mask?
-                    if (dx == tileX && dy == tileY) { // TODO: need to check the distance from the tile
+                case genie::Unit::MountainObstruction: { // TOOD:  apparently uses the selection mask?
+                    // Blocked if we would overlap the footprint of the building
+                    const MapPos &otherPos = otherUnit->position();
+                    const float halfWidth = otherUnit->data()->Size.x * Constants::TILE_SIZE_F + size.x;
+                    const float halfHeight = otherUnit->data()->Size.y * Constants::TILE_SIZE_F + size.y;
+                    if (std::abs(x - otherPos.x) < halfWidth && std::abs(y - otherPos.y) < halfHeight) {
                         if (useCache) {
                             m_passable[cacheIndex] = false;
                         }
                         return false;
                     }
                     break;
+                }
                 case genie::Unit::UnitObstruction:
                 default: {
                     const MapPos &otherPos = otherUnit->position();
@@ -1039,37 +1080,36 @@ void ActionMove::updatePath() noexcept
 
     TIME_TICK;
 
-    MapPos newDest = m_destination;
-    if (!isPassable(m_destination.x, m_destination.y)) {
-//        WARN << "target not passable, finding closest possible position";
-        newDest = findClosestWalkableBorder(unit->position(), m_destination, 2);
+    // Fine steps are only affordable over short distances: far away the
+    // search runs out of time before getting around walls and forests, so
+    // start coarser the further we go (in pixels, a tile is 48)
+    const float distance = unit->position().distance(m_destination) / Constants::TILE_SIZE_F;
+    std::vector<int> resolutions;
+    if (distance < 8.f) {
+        resolutions = { 2, 5, 10, 24 };
+    } else if (distance < 30.f) {
+        resolutions = { 5, 12, 24 };
+    } else {
+        resolutions = { 12, 24 };
+    }
+
+    const MapPos originalDestination = m_destination;
+    for (const int coarseness : resolutions) {
+        MapPos newDest = originalDestination;
+        if (!isPassable(newDest.x, newDest.y)) {
+            newDest = findClosestWalkableBorder(unit->position(), originalDestination, coarseness);
+        }
         m_destination = newDest;
+
+        TIME_TICK;
+        m_path = findPath(unit->position(), newDest, coarseness);
+        if (!m_path.empty()) {
+            break;
+        }
+        DBG << "failed to find path with resolution" << coarseness;
     }
 
     TIME_TICK;
-    m_path = findPath(unit->position(), newDest, 2);
-
-    // Try coarser
-    // Uglier, but hopefully faster
-    if (m_path.size() == 0) { // NOLINT
-        WARN << "failed to find path, trying 0.2 resolution";
-        if (newDest != m_destination) {
-            newDest = findClosestWalkableBorder(unit->position(), m_destination, 5);
-            m_destination = newDest;
-        }
-        m_path = findPath(unit->position(), newDest, 5);
-    }
-
-    TIME_TICK;
-
-    if (m_path.size() == 0) { // NOLINT
-        WARN << "failed to find path, trying 0.1 resolution";
-        if (newDest != m_destination) {
-            newDest = findClosestWalkableBorder(unit->position(), m_destination, 10);
-            m_destination = newDest;
-        }
-        m_path = findPath(unit->position(), newDest, 10);
-    }
 
     if (m_path.size() == 0) { // NOLINT
         DBG << "Failed to find path for" << unit->debugName;

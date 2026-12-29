@@ -18,6 +18,8 @@
 
 
 #include "Engine.h"
+#include "net/NetMode.h"
+#include "global/Config.h"
 
 #include "core/Logger.h"
 #include "core/ResourceMap.h"
@@ -90,9 +92,10 @@ void Engine::start()
             state = state_manager_.getActiveState();
             m_minimap->setUnitManager(state->unitManager());
             m_minimap->setMap(state->map());
-            m_minimap->setVisibilityMap(state->humanPlayer()->visibility);
+            m_shownVisibility = displayedVisibility(state);
+            m_minimap->setVisibilityMap(m_shownVisibility);
 
-            m_mapRenderer->setVisibilityMap(state->humanPlayer()->visibility);
+            m_mapRenderer->setVisibilityMap(m_shownVisibility);
             m_mapRenderer->setMap(state->map());
 
             m_actionPanel->setUnitManager(state->unitManager());
@@ -100,12 +103,27 @@ void Engine::start()
             m_unitInfoPanel->setUnitManager(state->unitManager());
 
             m_unitsRenderer->setUnitManager(state->unitManager());
-            m_unitsRenderer->setVisibilityMap(state->humanPlayer()->visibility);
+            m_unitsRenderer->setVisibilityMap(m_shownVisibility);
+        }
+
+        bool updated = false;
+
+        if (m_netMode) {
+            updated = m_netMode->update(GameClock.getElapsedTime().asMilliseconds()) || updated;
+
+            // The server spectator switches views, the client gets the team's fog from the server
+            const std::shared_ptr<VisibilityMap> visibility = displayedVisibility(state);
+            if (visibility != m_shownVisibility) {
+                m_shownVisibility = visibility;
+                m_minimap->setVisibilityMap(visibility);
+                m_mapRenderer->setVisibilityMap(visibility);
+                m_unitsRenderer->setVisibilityMap(visibility);
+                updated = true;
+            }
+            updated = updateNetStatus() || updated;
         }
 
         const int renderStart = GameClock.getElapsedTime().asMilliseconds();
-
-        bool updated = false;
 
         // Process events
         sf::Event event;
@@ -113,6 +131,12 @@ void Engine::start()
             // Close window : exit
             if (event.type == sf::Event::Closed) {
                 renderWindow_->close();
+            }
+
+            // The last mouse position before leaving is at the edge, don't keep scrolling
+            if (event.type == sf::Event::MouseLeft || event.type == sf::Event::LostFocus) {
+                m_cameraDeltaX = 0;
+                m_cameraDeltaY = 0;
             }
 
             if (event.type == sf::Event::MouseButtonPressed || event.type == sf::Event::MouseButtonReleased) {
@@ -136,7 +160,9 @@ void Engine::start()
             updated = true;
         }
 
-        if (!m_currentDialog && state->result == GameState::Result::Running) {
+        // A network match doesn't pause for the menu
+        const bool simulate = m_netMode ? m_netMode->runSimulation() : !m_currentDialog;
+        if (simulate && state->result == GameState::Result::Running) {
             updated = state->update(GameClock.getElapsedTime().asMilliseconds()) || updated;
 
             if (state->result != GameState::Result::Running) {
@@ -176,8 +202,11 @@ void Engine::start()
                 m_currentDialog->render(renderWindow_);
             }
 
-            if (state->result != GameState::Result::Running) {
+            if (state->result != GameState::Result::Running || (m_netMode && !m_resultOverlay->string.empty())) {
                 renderTarget_->draw(m_resultOverlay);
+            }
+            if (m_netMode && !m_netStatus->string.empty()) {
+                renderTarget_->draw(m_netStatus);
             }
 
             drawUi();
@@ -359,6 +388,29 @@ bool Engine::handleEvent(const sf::Event &event, const std::shared_ptr<GameState
         return true;
     }
 
+    if (m_netMode && event.type == sf::Event::KeyPressed && m_netMode->handleKey(event.key.code)) {
+        return true;
+    }
+
+    if (m_netMode && !m_netMode->allowsOrders()) {
+        // Spectator (or the match is over): look around and select, but no orders
+        if (m_minimap->handleEvent(event)) {
+            return true;
+        }
+        switch(event.type) {
+        case sf::Event::KeyPressed:
+            return handleKeyEvent(event, state);
+        case sf::Event::MouseButtonPressed:
+            return event.mouseButton.button == sf::Mouse::Button::Left && handleMousePress(event, state);
+        case sf::Event::MouseButtonReleased:
+            return event.mouseButton.button == sf::Mouse::Button::Left && handleMouseRelease(event, state);
+        case sf::Event::MouseMoved:
+            return handleMouseMove(event, state);
+        default:
+            return false;
+        }
+    }
+
     if (m_actionPanel->handleEvent(event)) {
         return true;
     }
@@ -405,6 +457,10 @@ bool Engine::handleKeyEvent(const sf::Event &event, const std::shared_ptr<GameSt
     case sf::Keyboard::Up:
         cameraScreenPos.y += 20;
         break;
+
+    case sf::Keyboard::G:
+        m_mapRenderer->setGridVisible(!m_mapRenderer->isGridVisible());
+        return true;
 
     default:
         return false;
@@ -524,8 +580,45 @@ Engine::Engine()
 // Just to make the crappy gcc unique_ptr implementation work, we can't use = default
 Engine::~Engine() { } // NOLINT
 
-bool Engine::setup(const std::shared_ptr<genie::ScnFile> &scenario)
+void Engine::applyWindowOptions(const Size &uiSize)
 {
+    Config &config = Config::Inst();
+
+    // The game always draws in uiSize, the window just shows it scaled (mouse
+    // positions are mapped back in the event loop)
+    if (config.isOptionSet(Config::WindowScale)) {
+        try {
+            const float scale = std::clamp(std::stof(config.getValue(Config::WindowScale)), 0.25f, 4.f);
+            renderWindow_->setSize(sf::Vector2u(unsigned(uiSize.width * scale), unsigned(uiSize.height * scale)));
+            renderWindow_->setView(sf::View(sf::FloatRect(0, 0, uiSize.width, uiSize.height)));
+        } catch (const std::exception &) {
+            WARN << "Invalid window scale" << config.getValue(Config::WindowScale);
+        }
+    }
+
+    if (config.isOptionSet(Config::WindowPos)) {
+        const std::string value = config.getValue(Config::WindowPos);
+        const size_t comma = value.find(',');
+        try {
+            if (comma == std::string::npos) {
+                throw std::invalid_argument("no comma");
+            }
+            renderWindow_->setPosition(sf::Vector2i(std::stoi(value.substr(0, comma)), std::stoi(value.substr(comma + 1))));
+        } catch (const std::exception &) {
+            WARN << "Invalid window position" << value << "(expected x,y)";
+        }
+    }
+
+    const std::string title = m_netMode ? m_netMode->windowTitle() : std::string();
+    if (!title.empty()) {
+        renderWindow_->setTitle(sf::String::fromUtf8(title.begin(), title.end()));
+    }
+}
+
+bool Engine::setup(const std::shared_ptr<genie::ScnFile> &scenario, const std::shared_ptr<INetMode> &netMode)
+{
+    m_netMode = netMode;
+
     renderWindow_ = std::make_unique<sf::RenderWindow>(sf::VideoMode(1280, 1024), "freeaoe", sf::Style::None);
     renderWindow_->setFramerateLimit(60);
 
@@ -560,6 +653,9 @@ bool Engine::setup(const std::shared_ptr<genie::ScnFile> &scenario)
         gameState->setScenario(scenario);
     }
     gameState->scenarioController()->setEngine(this);
+    if (m_netMode) {
+        m_netMode->prepare(*gameState);
+    }
 
     if (!state_manager_.addActiveState(gameState)) {
         return false;
@@ -604,14 +700,22 @@ bool Engine::setup(const std::shared_ptr<genie::ScnFile> &scenario)
         uiSize = Size(640, 480);
     }
 
-    renderWindow_->setSize(uiSize);
     renderTarget_->setSize(uiSize);
+    renderWindow_->setSize(uiSize);
+    applyWindowOptions(uiSize);
 
     m_resultOverlay = renderTarget_->createText(Drawable::Text::UI);
     m_resultOverlay->alignment = Drawable::Text::AlignCenter;
     m_resultOverlay->color = Drawable::White;
     m_resultOverlay->pointSize = 25;
     m_resultOverlay->outlineColor = Drawable::Black;
+
+    m_netStatus = renderTarget_->createText(Drawable::Text::UI);
+    m_netStatus->alignment = Drawable::Text::AlignCenter;
+    m_netStatus->color = Drawable::White;
+    m_netStatus->pointSize = 16;
+    m_netStatus->outlineColor = Drawable::Black;
+    m_netStatus->position = ScreenPos(uiSize.width / 2, 40);
 
     fps_label_ = renderTarget_->createText(Drawable::Text::UI);
     fps_label_->position = ScreenPos(uiSize.width - 75, uiSize.height - 20);
@@ -641,6 +745,11 @@ bool Engine::setup(const std::shared_ptr<genie::ScnFile> &scenario)
         m_visibleText[i].text = text;
     }
 
+    // Last, it might show messages
+    if (m_netMode) {
+        m_netMode->attach(gameState, this);
+    }
+
     return true;
 }
 
@@ -665,6 +774,37 @@ void Engine::showMenu()
     }
     DBG << "showing menu";
 
+}
+
+std::shared_ptr<VisibilityMap> Engine::displayedVisibility(const std::shared_ptr<GameState> &state) const
+{
+    if (m_netMode) {
+        std::shared_ptr<VisibilityMap> visibility = m_netMode->displayVisibility();
+        if (visibility) {
+            return visibility;
+        }
+    }
+    return state->humanPlayer()->visibility;
+}
+
+bool Engine::updateNetStatus()
+{
+    bool updated = false;
+
+    const std::string status = m_netMode->statusText();
+    if (status != m_netStatus->string) {
+        m_netStatus->string = status;
+        updated = true;
+    }
+
+    const std::string result = m_netMode->resultText();
+    if (!result.empty() && result != m_resultOverlay->string) {
+        m_resultOverlay->string = result;
+        const Size windowSize = renderWindow_->getSize();
+        m_resultOverlay->position = ScreenPos(windowSize.width / 2, windowSize.height / 2);
+        updated = true;
+    }
+    return updated;
 }
 
 bool Engine::updateUi(const std::shared_ptr<GameState> &state)

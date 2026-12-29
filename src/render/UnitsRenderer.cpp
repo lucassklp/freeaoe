@@ -181,20 +181,48 @@ void UnitsRenderer::render(const std::shared_ptr<IRenderTarget> &renderTarget, c
 
             ScreenPos pos = camera->absoluteScreenPos(unit->position());
 
-            circle.center = ScreenPos(pos.x - width, pos.y - height);
-            circle.radius = width;
-            circle.aspectRatio = height / width;
-            circle.borderColor = Drawable::Black;
-            renderTarget->draw(circle);
+            if (unit->data()->ObstructionType == genie::Unit::UnitObstruction) {
+                circle.center = ScreenPos(pos.x - width, pos.y - height);
+                circle.radius = width;
+                circle.aspectRatio = height / width;
+                circle.borderColor = Drawable::Black;
+                renderTarget->draw(circle);
 
-            if (blinkingAsTarget) {
-                circle.borderColor = Drawable::Green;
+                if (blinkingAsTarget) {
+                    circle.borderColor = Drawable::Green;
+                } else {
+                    circle.borderColor = Drawable::White;
+                }
+                circle.borderSize = 2;
+                circle.center = ScreenPos(pos.x - width, pos.y - height + 1);
+                renderTarget->draw(circle);
             } else {
-                circle.borderColor = Drawable::White;
+                // The footprint on the ground; not always square (gates are 4x1)
+                const float halfX = unit->data()->OutlineSize.x * Constants::TILE_SIZE;
+                const float halfY = unit->data()->OutlineSize.y * Constants::TILE_SIZE;
+                const MapPos center = unit->position();
+                const MapPos corners[4] = {
+                    MapPos(center.x - halfX, center.y - halfY, center.z),
+                    MapPos(center.x + halfX, center.y - halfY, center.z),
+                    MapPos(center.x + halfX, center.y + halfY, center.z),
+                    MapPos(center.x - halfX, center.y + halfY, center.z),
+                };
+
+                sf::ConvexShape shape(4);
+                for (int i = 0; i < 4; i++) {
+                    const ScreenPos corner = camera->absoluteScreenPos(corners[i]);
+                    shape.setPoint(i, sf::Vector2f(corner.x, corner.y));
+                }
+                shape.setFillColor(sf::Color::Transparent);
+                shape.setOutlineColor(sf::Color::Black);
+                shape.setOutlineThickness(1);
+                renderTarget->draw(shape);
+
+                shape.move(0, 1);
+                shape.setOutlineColor(blinkingAsTarget ? sf::Color::Green : sf::Color::White);
+                shape.setOutlineThickness(2);
+                renderTarget->draw(shape);
             }
-            circle.borderSize = 2;
-            circle.center = ScreenPos(pos.x - width, pos.y - height + 1);
-            renderTarget->draw(circle);
 
             // TODO: figure out what this is used for in which games
 //            bool showOutline = false;

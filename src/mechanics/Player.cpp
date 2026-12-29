@@ -40,6 +40,7 @@ Player::Player(const int id, const int civId, const std::shared_ptr<Map> &map, c
     EventManager::registerListener(this, EventManager::UnitCreated);
     EventManager::registerListener(this, EventManager::UnitDestroyed);
 
+    applyImplicitResearch();
     updateAvailableTechs();
 }
 
@@ -51,47 +52,118 @@ void Player::resign()
 
 void Player::applyResearch(const int researchId)
 {
-    if (researchId == -1) {
+    if (researchId < 0) {
         return;
+    }
+
+    if (!m_researchedTechs.insert(researchId).second) {
+        return; // already done
     }
 
     applyTechEffect(DataManager::Inst().getTech(researchId).EffectID);
 
-    // Apply all implicit research
-    for (const genie::Tech &research : DataManager::Inst().allTechs()) {
-        if (research.ResearchLocation != -1) {
-            continue;
-        }
-        if (research.EffectID == -1) {
-            continue;
-        }
-        if (research.Civ != -1 && research.Civ != civilization.id()) {
-            continue;
-        }
-        if (m_activeTechs.count(research.EffectID)) {
-            continue;
-        }
+    applyImplicitResearch();
+    updateAvailableTechs();
+}
 
-        bool requirementsSatisfied = false;
-        for (const int reqId : research.RequiredTechs) {
-            if (reqId == -1) {
+bool Player::requirementsMet(const genie::Tech &tech) const
+{
+    // At least RequiredTechCount of the listed techs must be done
+    int done = 0;
+    for (const int reqId : tech.RequiredTechs) {
+        if (reqId >= 0 && m_researchedTechs.count(reqId)) {
+            done++;
+        }
+    }
+    return done >= tech.RequiredTechCount;
+}
+
+bool Player::reachableWithoutResearch(const int techId, const int depth) const
+{
+    if (techId < 0) {
+        return false;
+    }
+    if (m_researchedTechs.count(techId)) {
+        return true;
+    }
+    if (depth > 8) {
+        return false;
+    }
+
+    const genie::Tech &tech = DataManager::Inst().getTech(techId);
+
+    // Something that has to be researched somewhere, so not just a matter of building
+    if (tech.ResearchLocation != -1) {
+        return false;
+    }
+    if (tech.Civ != -1 && tech.Civ != civilization.id()) {
+        return false;
+    }
+
+    // Implicit techs with nothing listed are the "building X built" markers
+    int reachable = 0;
+    bool hasRequirements = false;
+    for (const int reqId : tech.RequiredTechs) {
+        if (reqId < 0) {
+            continue;
+        }
+        hasRequirements = true;
+        if (reachableWithoutResearch(reqId, depth + 1)) {
+            reachable++;
+        }
+    }
+    if (!hasRequirements) {
+        return true;
+    }
+    return reachable >= tech.RequiredTechCount;
+}
+
+bool Player::researchPendingBuildings(const int researchId) const
+{
+    if (researchId < 0 || m_researchedTechs.count(researchId) || m_currentlyAvailableTechs.count(researchId)) {
+        return false;
+    }
+
+    const genie::Tech &tech = DataManager::Inst().getTech(researchId);
+    int reachable = 0;
+    for (const int reqId : tech.RequiredTechs) {
+        if (reachableWithoutResearch(reqId, 0)) {
+            reachable++;
+        }
+    }
+    return reachable >= tech.RequiredTechCount;
+}
+
+void Player::applyImplicitResearch()
+{
+    // Techs without a research location (ages, "building built" markers,
+    // civ bonuses) happen by themselves as soon as their requirements are met
+    const std::vector<genie::Tech> &techs = DataManager::Inst().allTechs();
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (size_t id = 0; id < techs.size(); id++) {
+            const genie::Tech &research = techs[id];
+            if (research.ResearchLocation != -1) {
                 continue;
             }
-            if (m_activeTechs.count(reqId)) {
-                requirementsSatisfied = true;
-            } else {
-                requirementsSatisfied = false;
-                break;
+            if (research.Civ != -1 && research.Civ != civilization.id()) {
+                continue;
             }
-        }
+            if (m_researchedTechs.count(int(id))) {
+                continue;
+            }
+            // Markers triggered by buildings have requirements count 1 and nothing listed
+            if (!requirementsMet(research)) {
+                continue;
+            }
 
-        if (!requirementsSatisfied) {
-            continue;
+            m_researchedTechs.insert(int(id));
+            applyTechEffect(research.EffectID);
+            changed = true;
         }
-
-        applyTechEffect(research.EffectID);
     }
-    updateAvailableTechs();
 }
 
 void Player::applyTechEffect(const int effectId)
@@ -130,17 +202,32 @@ void Player::applyTechEffectCommand(const genie::EffectCommand &effect)
         civilization.enableUnit(effect.TargetUnit);
         break;
     case genie::EffectCommand::UpgradeUnit: {
-        uint16_t fromUnitID = effect.TargetUnit;
+        // After an earlier in-place upgrade the buildings still have the
+        // first id (e. g. watch tower -> guard tower -> keep all stay 79)
+        const uint16_t fromUnitID = civilization.inPlaceId(effect.TargetUnit);
         const genie::Unit &toUnitData = civilization.unitData(effect.UnitClassID);
         if (toUnitData.Class == genie::Unit::InvalidClass) {
             return;
         }
 
+        // Buildings (e. g. the town center changing looks with each age) keep
+        // their id, everything is keyed on it (what they train, research, ...)
+        const bool inPlace = civilization.unitData(fromUnitID).Type >= genie::Unit::BuildingType &&
+                civilization.upgradeUnitInPlace(fromUnitID, effect.UnitClassID);
+
+        const genie::Unit &newData = inPlace ? civilization.unitData(fromUnitID) : toUnitData;
         for (Unit *unit : m_units) {
+            // The parts of e. g. the town center are separate units
+            for (Unit::Annex &annex : unit->annexes) {
+                if (annex.unit && annex.unit->data()->ID == fromUnitID) {
+                    annex.unit->setUnitData(newData);
+                }
+            }
+
             if (unit->data()->ID != fromUnitID) {
                 continue;
             }
-            unit->setUnitData(toUnitData);
+            unit->setUnitData(newData);
         }
         break;
     }
@@ -470,29 +557,14 @@ void Player::updateAvailableTechs()
 {
     m_currentlyAvailableTechs.clear();
 
-    std::unordered_map<uint16_t, genie::Tech>::const_iterator it;
-    for (it = civilization.availableTechs().begin(); it != civilization.availableTechs().end(); it++) {
-        if (m_activeTechs.count(it->first)) {
+    for (const std::pair<const uint16_t, genie::Tech> &entry : civilization.availableTechs()) {
+        if (m_researchedTechs.count(entry.first)) {
             continue;
         }
-
-        bool requirementsSatisfied = false;
-        for (const int reqId : it->second.RequiredTechs) {
-            if (reqId == -1) {
-                continue;
-            }
-            if (m_activeTechs.count(reqId)) {
-                requirementsSatisfied = true;
-            } else {
-                requirementsSatisfied = false;
-                break;
-            }
-        }
-
-        if (!requirementsSatisfied) {
+        if (!requirementsMet(entry.second)) {
             continue;
         }
-        m_currentlyAvailableTechs[it->first] = it->second;
+        m_currentlyAvailableTechs[entry.first] = entry.second;
     }
 }
 
@@ -513,12 +585,26 @@ ResourceMap Player::resourcesNeeded(const genie::Unit &unit) const
             continue;
         }
 
+        // Only what the unit takes counts (a villager uses 1 population headroom),
+        // not what it gives (a house adds 5)
+        if (res.Amount >= 0) {
+            continue;
+        }
         const genie::ResourceType resourceType = genie::ResourceType(res.Type);
-        ret[resourceType] += res.Amount;
+        ret[resourceType] -= res.Amount;
     }
 
     for (const genie::Resource<short, short> &cost : unit.Creatable.ResourceCosts) {
+        if (cost.Type < 0) {
+            continue;
+        }
         const genie::ResourceType type = genie::ResourceType(cost.Type);
+        if (!cost.Paid) {
+            // Unpaid costs (population headroom) are a requirement, and the
+            // storage above already counts the same slot: don't count it twice
+            ret[type] = std::max(ret[type], float(cost.Amount));
+            continue;
+        }
         ret[type] += cost.Amount;
     }
 

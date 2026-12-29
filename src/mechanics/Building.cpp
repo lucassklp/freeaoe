@@ -1,4 +1,5 @@
 #include "Building.h"
+#include "global/Config.h"
 
 #include <genie/Types.h>
 #include <genie/dat/Research.h>
@@ -8,6 +9,8 @@
 #include <genie/dat/unit/Creatable.h>
 #include <stdint.h>
 #include <algorithm>
+#include <limits>
+#include <cmath>
 #include <utility>
 
 #include "Map.h"
@@ -95,7 +98,11 @@ bool Building::enqueueProduceUnit(const genie::Unit *data) noexcept
     }
 
     if (!owner->canAffordUnit(data->ID)) { // also checks housing TODO: make this more obvious
-        DBG << "Can't afford" << data->Name;
+        WARN << "Can't afford" << data->Name
+             << "headroom" << owner->resourcesAvailable(genie::ResourceType::PopulationHeadroom)
+             << "used" << owner->resourcesUsed(genie::ResourceType::PopulationHeadroom)
+             << "wood" << owner->resourcesAvailable(genie::ResourceType::WoodStorage)
+             << "gold" << owner->resourcesAvailable(genie::ResourceType::GoldStorage);
         return false;
     }
 
@@ -210,12 +217,7 @@ float Building::productionProgress() const noexcept
         return 0;
     }
 
-    float maximum = 0;
-    if (m_currentProduct->type == Product::Unit) {
-        maximum = m_currentProduct->unit->Creatable.TrainTime;
-    } else {
-        maximum = m_currentProduct->tech->ResearchTime;
-    }
+    const float maximum = productionTime();
 
     return std::min(m_productionProgress / maximum, 1.f);
 }
@@ -247,6 +249,32 @@ int Building::productIcon(size_t index) noexcept
     }
 }
 
+int Building::currentProductId() const noexcept
+{
+    if (!m_currentProduct) {
+        return -1;
+    }
+    if (m_currentProduct->type == Product::Unit) {
+        return m_currentProduct->unit->ID;
+    }
+    Player::Ptr owner = m_player.lock();
+    return owner ? owner->civilization.techId(m_currentProduct->tech) : -1;
+}
+
+bool Building::productIsResearch(size_t index) const noexcept
+{
+    if (m_currentProduct) {
+        if (index == 0) {
+            return m_currentProduct->type == Product::Research;
+        }
+        index--;
+    }
+    if (index >= m_productionQueue.size()) {
+        return false;
+    }
+    return m_productionQueue[index]->type == Product::Research;
+}
+
 std::string Building::currentProductName() noexcept
 {
     if (!m_currentProduct) {
@@ -269,23 +297,61 @@ std::string Building::currentProductName() noexcept
 
 
 
+void Building::applyBuildingTechs() noexcept
+{
+    if (m_buildingTechsApplied || creationProgress() < 1.f) {
+        return;
+    }
+    Player::Ptr owner = player().lock();
+    if (!owner) {
+        return;
+    }
+    m_buildingTechsApplied = true;
+
+    owner->applyResearch(data()->Building.TechID);
+    for (const Annex &annex : annexes) {
+        if (annex.unit) {
+            owner->applyResearch(annex.unit->data()->Building.TechID);
+        }
+    }
+}
+
+float Building::productionTime() const noexcept
+{
+    if (!m_currentProduct) {
+        return 0;
+    }
+    if (m_currentProduct->type == Product::Unit) {
+        return m_currentProduct->unit->Creatable.TrainTime;
+    }
+
+    if (Config::fastTest()) {
+        Player::Ptr owner = player().lock();
+        const int techId = owner ? owner->civilization.techId(m_currentProduct->tech) : -1;
+        if (techId == 101 || techId == 102 || techId == 103) { // the ages
+            return 5.f * 1.5f; // progress runs at 1.5 per real second
+        }
+    }
+
+    return m_currentProduct->tech->ResearchTime;
+}
+
 bool Building::update(Time time) noexcept
 {
+    applyBuildingTechs();
+
+    garrisonedUnits.erase(std::remove_if(garrisonedUnits.begin(), garrisonedUnits.end(),
+                                         [](const std::weak_ptr<Unit> &garrisoned) { return garrisoned.expired(); }),
+                          garrisonedUnits.end());
+
     const Time deltaTime = time - m_lastUpdateTime;
     m_lastUpdateTime = time;
 
     bool updated = Unit::update(time);
 
     if (m_currentProduct) {
-        float productionTime = 0;
-        if (m_currentProduct->type == Product::Unit) {
-            productionTime = m_currentProduct->unit->Creatable.TrainTime;
-        } else {
-            productionTime = m_currentProduct->tech->ResearchTime;
-        }
-
         m_productionProgress += deltaTime * 0.0015;
-        if (m_productionProgress >= productionTime) {
+        if (m_productionProgress >= productionTime()) {
             if (m_currentProduct->type == Product::Unit) {
                 finalizeUnit();
             } else {
@@ -310,7 +376,7 @@ void Building::setPosition(const MapPos &pos, const bool initial)
     std::shared_ptr<Map> map = m_map.lock();
     REQUIRE(map, return);
 
-    Unit::setPosition(map->snapPositionToGrid(pos, clearanceSize()), initial);
+    Unit::setPosition(map->snapPositionToGrid(pos, Size(data()->Size)), initial);
 }
 
 bool Building::canPlace(const MapPos &position, const MapPtr &map, const genie::Unit *data)
@@ -352,7 +418,148 @@ bool Building::canPlace(const MapPos &position, const MapPtr &map, const genie::
         }
     }
 
+    // Nothing that stays put (buildings, trees, gold, ...) may be in the way.
+    // Entities are only registered on the tile of their center, so look a bit
+    // further out to catch big ones.
+    const float halfW = data->Size.x * Constants::TILE_SIZE;
+    const float halfH = data->Size.y * Constants::TILE_SIZE;
+    const int searchMargin = 3;
+    const int firstCol = std::max(int((position.x - halfW) / Constants::TILE_SIZE) - searchMargin, 0);
+    const int lastCol = std::min(int((position.x + halfW) / Constants::TILE_SIZE) + searchMargin, map->columnCount() - 1);
+    const int firstRow = std::max(int((position.y - halfH) / Constants::TILE_SIZE) - searchMargin, 0);
+    const int lastRow = std::min(int((position.y + halfH) / Constants::TILE_SIZE) + searchMargin, map->rowCount() - 1);
+
+    for (int col = firstCol; col <= lastCol; col++) {
+        for (int row = firstRow; row <= lastRow; row++) {
+            for (const std::weak_ptr<Entity> &entity : map->entitiesAt(col, row)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || !other->data()) {
+                    continue;
+                }
+                const genie::Unit &otherData = *other->data();
+
+                // Units that walk get out of the way
+                if (otherData.Type < genie::Unit::BuildingType && otherData.Speed > 0.f) {
+                    continue;
+                }
+
+                const float otherHalfW = otherData.Size.x * Constants::TILE_SIZE;
+                const float otherHalfH = otherData.Size.y * Constants::TILE_SIZE;
+                const MapPos &otherPos = other->position();
+
+                const float epsilon = 1.f; // touching is fine
+                if (std::abs(otherPos.x - position.x) < halfW + otherHalfW - epsilon &&
+                    std::abs(otherPos.y - position.y) < halfH + otherHalfH - epsilon) {
+                    return false;
+                }
+            }
+        }
+    }
+
     return true;
+}
+
+// Can a unit of this kind stand at the center of this tile?
+static bool tileFreeForUnit(const MapPtr &map, const int col, const int row, const genie::Unit &unitData)
+{
+    if (!map->isValidTile(col, row)) {
+        return false;
+    }
+
+    const std::vector<float> &passable = DataManager::Inst().getTerrainRestriction(unitData.TerrainRestriction).PassableBuildableDmgMultiplier;
+    const int terrainId = map->getTileAt(col, row).terrainId;
+    if (terrainId < 0 || terrainId >= int(passable.size()) || passable[terrainId] <= 0.f) {
+        return false;
+    }
+
+    const float x = (col + 0.5f) * Constants::TILE_SIZE;
+    const float y = (row + 0.5f) * Constants::TILE_SIZE;
+    const int margin = 3; // big buildings are only registered on their center tile
+
+    for (int c = col - margin; c <= col + margin; c++) {
+        for (int r = row - margin; r <= row + margin; r++) {
+            if (!map->isValidTile(c, r)) {
+                continue;
+            }
+            for (const std::weak_ptr<Entity> &entity : map->entitiesAt(c, r)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || !other->data()) {
+                    continue;
+                }
+                const genie::Unit &otherData = *other->data();
+                // Walking units move out of the way, flat things (farms) can be walked on
+                if (otherData.Type < genie::Unit::BuildingType && otherData.Speed > 0.f) {
+                    continue;
+                }
+                if (otherData.Class == genie::Unit::Farm) {
+                    continue;
+                }
+                const bool solid = otherData.ObstructionType == genie::Unit::BuildingObstruction ||
+                        otherData.ObstructionType == genie::Unit::MountainObstruction || !other->annexes.empty();
+                if (!solid) {
+                    continue;
+                }
+
+                const MapPos &otherPos = other->position();
+                if (std::abs(otherPos.x - x) < otherData.Size.x * Constants::TILE_SIZE + unitData.Size.x * Constants::TILE_SIZE &&
+                    std::abs(otherPos.y - y) < otherData.Size.y * Constants::TILE_SIZE + unitData.Size.y * Constants::TILE_SIZE) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+MapPos Building::findSpawnPosition(const genie::Unit &unitData) const noexcept
+{
+    const MapPos fallback(position().x + data()->Size.x * Constants::TILE_SIZE + Constants::TILE_SIZE / 2,
+                          position().y + Constants::TILE_SIZE / 2);
+
+    const MapPtr map = m_map.lock();
+    if (!map) {
+        return fallback;
+    }
+
+    // The tiles the building covers
+    const int firstCol = int(std::floor(position().x / Constants::TILE_SIZE - data()->Size.x + 0.01f));
+    const int lastCol = int(std::ceil(position().x / Constants::TILE_SIZE + data()->Size.x - 0.01f)) - 1;
+    const int firstRow = int(std::floor(position().y / Constants::TILE_SIZE - data()->Size.y + 0.01f));
+    const int lastRow = int(std::ceil(position().y / Constants::TILE_SIZE + data()->Size.y - 0.01f)) - 1;
+
+    // Prefer the side facing the camera (bottom of the screen: +x, -y)
+    const MapPos front(position().x + data()->Size.x * Constants::TILE_SIZE, position().y - data()->Size.y * Constants::TILE_SIZE);
+
+    for (int ring = 1; ring <= 8; ring++) {
+        bool found = false;
+        float bestDistance = std::numeric_limits<float>::max();
+        MapPos best;
+        for (int col = firstCol - ring; col <= lastCol + ring; col++) {
+            for (int row = firstRow - ring; row <= lastRow + ring; row++) {
+                // Only the outline of this ring
+                if (col != firstCol - ring && col != lastCol + ring && row != firstRow - ring && row != lastRow + ring) {
+                    continue;
+                }
+                if (!tileFreeForUnit(map, col, row, unitData)) {
+                    continue;
+                }
+                const MapPos candidate((col + 0.5f) * Constants::TILE_SIZE, (row + 0.5f) * Constants::TILE_SIZE);
+                const float distance = candidate.distance(front);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = candidate;
+                    found = true;
+                }
+            }
+        }
+        if (found) {
+            best.z = map->elevationAt(best);
+            return best;
+        }
+    }
+
+    return fallback;
 }
 
 void Building::finalizeUnit() noexcept
@@ -363,15 +570,18 @@ void Building::finalizeUnit() noexcept
         return;
     }
 
-    waypoint.x = position().x + 24;
-    waypoint.y = position().y + 24;
+    const MapPos spawnPosition = findSpawnPosition(*m_currentProduct->unit);
 
     Unit::Ptr unit = UnitFactory::Inst().createUnit(m_currentProduct->unit->ID, owner, m_unitManager);
     if (!unit) {
         WARN << "Failed to finalize unit";
         return;
     }
-    m_unitManager.add(unit, waypoint);
+    m_unitManager.add(unit, spawnPosition);
+
+    if (m_hasGatherPoint && unit->data()->Speed > 0.f) {
+        m_unitManager.moveUnitTo(unit, m_gatherPoint);
+    }
 
     Player::Ptr player = unit->player().lock();
     if (player) {
@@ -383,6 +593,19 @@ void Building::finalizeUnit() noexcept
     DBG << "Finalized" << unit->debugName;
 }
 
+bool Building::isResearchQueued(const genie::Tech *tech) const noexcept
+{
+    if (m_currentProduct && m_currentProduct->type == Product::Research && m_currentProduct->tech == tech) {
+        return true;
+    }
+    for (const std::unique_ptr<Product> &product : m_productionQueue) {
+        if (product->type == Product::Research && product->tech == tech) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Building::finalizeResearch() noexcept
 {
     Player::Ptr owner = player().lock();
@@ -390,7 +613,7 @@ void Building::finalizeResearch() noexcept
         WARN << "building owner went away";
         return;
     }
-    owner->applyResearch(m_currentProduct->tech->EffectID);
+    owner->applyResearch(owner->civilization.techId(m_currentProduct->tech));
 
 }
 

@@ -38,6 +38,24 @@ public:
         MusicVolume,
         SoundVolume,
         Language,
+        MapSeed,
+        MapSize,
+        FastTest,
+        TestArmy,
+
+        // Network game
+        Server,
+        Port,
+        TeamSize,
+        Connect,
+        PlayerName,
+        Team,
+        NetLoss,
+        LogDir,
+        AllowObservers,
+        Watch,
+        WindowScale,
+        WindowPos,
 
         OptionsCount,
         SignalCount = OptionsCount
@@ -78,6 +96,10 @@ public:
 
     bool isOptionSet(const OptionType option);
     std::string getValue(const OptionType option);
+
+    /// --fast-test, for trying things out quickly
+    static bool fastTest() { static const bool enabled = Inst().isOptionSet(FastTest); return enabled; }
+    static bool testArmy() { static const bool enabled = Inst().isOptionSet(TestArmy); return enabled; }
     void setValue(const OptionType option, const std::string &value);
 
     void printUsage(const std::string &programName);

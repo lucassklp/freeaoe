@@ -69,7 +69,8 @@ public:
         DropOff,
         Attack,
         Fly,
-        Garrison
+        Garrison,
+        Convert
     };
 
     enum UnitState {
@@ -106,6 +107,8 @@ public:
     virtual UpdateResult update(Time time) = 0;
 
     int requiredUnitID = -1;
+
+    const Task &task() const { return m_task; }
 
 protected:
     IAction(const Type type_, const std::shared_ptr<Unit> &unit, Task task);
@@ -153,6 +156,7 @@ inline LogPrinter operator <<(LogPrinter os, const IAction::Type actionType)
     case IAction::Type::Attack: os << "Attack"; break;
     case IAction::Type::Fly: os << "Fly"; break;
     case IAction::Type::Garrison: os << "Garrison"; break;
+    case IAction::Type::Convert: os << "Convert"; break;
     }
 
     os << separator;

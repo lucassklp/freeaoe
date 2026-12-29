@@ -1,276 +1,202 @@
-freeaoe
-=======
+freeaoe — network matches for bots and AIs
+==========================================
+
+**English** | [Português](README.pt-BR.md)
 
 [![screenshot](/doc/screenshot-small.png)](/doc/screenshot.png)
 
-freeaoe is a project to write a free engine capable of running Age of Empires 2
-(and other Genie games like SW:GB eventually).
+This repository is a fork of [freeaoe](https://github.com/sandsmark/freeaoe),
+a free engine that runs Age of Empires II from the original data files. The
+fork adds a **network match server (UDP)** built so that programs — bots, AI
+agents, test scripts — can play full matches against each other, or against
+people, without touching the graphical interface.
 
-The project is still in early development. But you can load and play scenarios,
-show the history screen, move around, attack, build and stuff.  There are some
-screenshots in the [doc/](doc/) folder.
-
-It (obviously) needs the original data files, but it works with the data
-files from the trial version (e. g. from Archive.org).
-
-### Star Wars™: Galactic Battlegrounds WIP
-
-[![swgb screenshot](/doc/swgb-small.png)](/doc/swgb.png)
-
-
-Windows
+Purpose
 -------
-Automated Windows builds can be [downloaded from AppVeyor](https://ci.appveyor.com/project/sandsmark/freeaoe/build/artifacts).
 
-There is no installation, it's just a zip file with a standalone .exe that you
-run.
+A reproducible arena for writing and comparing real-time strategy AIs:
 
-NB: If Appveyor says there's no artifact available it's probably because it's
-building the latest version, just give it a few moments (or click around in
-AppVeyor to find the older versions).
+- **Authoritative server.** Only the server simulates the game. Each client
+  sends commands ("move these units", "build a house here", "train a
+  villager") and receives snapshots of what its player can see.
+- **No vision cheating.** The server never sends what is under the fog of
+  war; vision is shared only within a team.
+- **NxN matches**, from 1v1 to 4v4, on generated maps (`arabia`, `arena`)
+  with a fixed seed, or on a small duel map (`duel`).
+- **Any language.** The protocol is documented byte by byte in
+  [doc/net-api.md](doc/net-api.md); all you need is to send UDP
+  datagrams. Ready-made libraries exist for Python and C#.
+- **Observers and logs.** A window can watch the match through a player's
+  eyes, and the server writes a log of every match for later analysis.
 
-Caveat emptor; I don't have any Windows installation to test with, but it
-works fine in Wine.
+The regular freeaoe window is just another client of the same protocol, so
+people and bots can play in the same match.
 
+### What changed compared to the original freeaoe
+
+- `src/net/`: UDP server and client, protocol, reliable channel, snapshots
+  built from each team's vision, command validation and execution, match log.
+  Replaces the old local client/server code, which was not used.
+- `src/debug/GeneratedMapGame.*` and `DuelGameSample.*`: generated maps for
+  network matches.
+- `src/actions/ActionConvert.*`: unit conversion by monks.
+- `src/tools/mapgen/`: generates a map and saves a preview image, without
+  starting the game.
+- `src/test/net-test.cpp`: tests for the protocol, team vision, command
+  validation, conversion and the victory condition.
+- `tools/netclient/`: client libraries in Python and C#, example bots and a
+  demo script.
+
+Game data (not included)
+------------------------
+
+**This repository contains no files from the original game** — no graphics,
+sounds, text or data. You need your own. The files from an installation of
+Age of Empires II: The Conquerors work, as do those from the trial (demo)
+version, which is available on
+[Archive.org](https://archive.org/details/AgeOfEmpiresIiTheConquerorsDemo).
+
+Keep the data outside the repository, or in a `gamedata/` or `data/` folder at
+the root, which `.gitignore` already ignores.
+
+Dependencies
+------------
+
+- A modern C++ compiler (GCC or Clang)
+- CMake
+- [SFML](https://www.sfml-dev.org/) 2.x, with the `system`, `window`,
+  `graphics` and `network` modules (tested with 2.6)
+- For the example bots: Python 3 (standard library only) and/or the
+  [.NET 10 SDK](https://dotnet.microsoft.com/)
+
+On Fedora: `sudo dnf install gcc-c++ cmake SFML-devel`.
+On Debian/Ubuntu: `sudo apt install g++ cmake libsfml-dev`.
+
+Building
+--------
+
+```sh
+git clone --recurse-submodules https://github.com/lucassklp/freeaoe.git
+cd freeaoe
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
+make -j$(nproc)
+```
+
+This produces, in `build/`:
+
+| Executable | What it is |
+|---|---|
+| `freeaoe` | The game: normal mode, server (`--server`) or client (`--connect`). |
+| `mapgen` | Generates a map and saves an image of it. |
+| `net-test` | Tests for the network code (only with `-DBUILD_TESTS=ON`). |
 
 Running
 -------
 
-If you have AoE2 installed it should automatically detect where it is installed
-and load the data files automatically (looking up in the Windows registry). If
-that doesn't work for some reason it will pop up a dialog where you can point
-it to the files manually.
+On the first run, tell it where the game data is. The path is saved in the
+configuration, so you don't need to repeat it:
 
-If you don't have it installed there's a nice button in that dialog which opens
-[an URL](https://archive.org/details/AgeOfEmpiresIiTheConquerorsDemo) where you
-can download the trial version of AoC. It doesn't have the higher resolution
-graphics e. g. for the UI, though, so I highly recommend getting an original CD
-with the full version.
+```sh
+./build/freeaoe --game-path=/path/to/aoc
+```
 
-On Linux it parses the Wine registry file to try to find the installation,
-otherwise you get the same dialog (but with a handy button to go directly to
-the .wine folder). Be aware that it respects WINEPREFIX, so make sure that is
-set correctly if you use it.
+Without `--game-path`, freeaoe looks up the installation in the Windows
+registry (or Wine's, on Linux, respecting `WINEPREFIX`) and, if it can't find
+it, opens a dialog for you to pick the folder.
 
+### Single player
 
-Dependencies
-------------
- - SFML
- - Modern C++ compiler
+```sh
+./build/freeaoe --single-player                 # simple test map
+./build/freeaoe --game-sample=arabia            # generated map
+./build/freeaoe --scenario-file=file.scx        # a scenario
+```
 
-To build
---------
- - Clone with --recurse-submodules (e. g. `git clone --recurse-submodules https://github.com/sandsmark/freeaoe.git`)
- - `mkdir build && cd build`
- - `cmake .. && make`
- - `./freeaoe`
+### Network match
 
-I can't get it to build on macOS (and I don't have any Apple machines), so if
-you manage to get it to build please open a PR. It seems like Apple ships a
-really outdated version of Clang that doesn't support modern C++.
+1. Start the server. Its window is the spectator view (F1 to F8: each
+   player's view; F9/F10: each team's view; F11: everything, no fog):
 
+   ```sh
+   ./build/freeaoe --server --team-size=1 --game-sample=arabia --port=27015
+   ```
+
+   The match starts when all 2N slots (`--team-size=N`) are taken.
+
+2. Connect the players — people, through the freeaoe window:
+
+   ```sh
+   ./build/freeaoe --connect=127.0.0.1:27015 --player-name=Ana --team=1
+   ```
+
+   or bots, through the libraries in `tools/netclient/`:
+
+   ```sh
+   python3 tools/netclient/python/basic_controls.py --port 27015 --name Bot --team 2
+   dotnet run --project tools/netclient/csharp/BasicControls -- --port 27015 --name Bot --team 2
+   ```
+
+3. To watch through a player's eyes, start the server with
+   `--allow-observers` and connect a window with `--watch=<player id>`.
+
+Useful server options:
+
+| Option | What it does |
+|---|---|
+| `--team-size=N` | Players per team, 1 to 4 (default 1). |
+| `--game-sample=arabia\|arena\|duel` | The match's map. |
+| `--map-seed=N` | Seed of the generated map, to replay the same match. |
+| `--map-size=N` | Map size in tiles (default 168). |
+| `--allow-observers` | Accept `--watch` clients. |
+| `--log-dir=DIR` | Where to write the match log (default `logs/`). |
+| `--fast-test` | Testing only: lots of resources, instant buildings, 5 second ages. |
+
+`./build/freeaoe --help` lists every option.
+
+### Demo: C# bot vs. Python bot
+
+```sh
+tools/netclient/run_demo.sh --game-sample=arabia
+```
+
+Starts a 1v1 server, the two example bots and an observer window for each
+player, and shows the match log in the terminal. Needs Python 3 and the
+.NET 10 SDK. `Ctrl+C` stops everything.
+
+### Tests
+
+```sh
+./build/net-test                  # protocol only, no game data
+./build/net-test /path/to/aoc     # everything, including the tests that use the game
+```
+
+Writing a bot
+-------------
+
+- **Python:** [tools/netclient/python/aoe_client.py](tools/netclient/python/aoe_client.py),
+  with the example [basic_controls.py](tools/netclient/python/basic_controls.py).
+- **C#:** the library in [tools/netclient/csharp/](tools/netclient/csharp/README.md),
+  which models the match as objects (`villager.BuildAsync(...)`,
+  `townCenter.TrainVillagersAsync()`, `monk.ConvertAsync(...)`).
+- **Another language:** the full protocol, with a minimal client that uses
+  only a UDP socket, is in [doc/net-api.md](doc/net-api.md).
 
 Legal
 -----
-Preface: I am not a lawyer (nor a native english speaker), this is just based
-on my interpretation of local laws to show that everything is done in good
-faith. If you believe I am infringing on any of your rights please open an
-issue and I will seek to rectify it as soon as possible.
 
+This project is in no way affiliated with Microsoft or with the owners of any
+trademarks that appear here; the names are mentioned only to indicate the
+project's purpose. No copyrighted works, nor works derived from them, are
+distributed here, except works with a free license that permits
+distribution. See the original author's full legal note in the
+[freeaoe README](https://github.com/sandsmark/freeaoe#legal).
 
-I am in no way affiliated with Microsoft, Linus Torvalds nor anyone else who own
-any trademarks that may appear here. Any display of trademarks here is purely
-to indicate the purpose of this project and in accordance with good business
-practice, as permitted by relevant laws.
+The code is distributed under the GPL, version 3 — see [COPYING](COPYING).
 
-There are no copyrighted works distributed here, nor works derived from
-copyrighted works, except works with a free and open source license permitting
-distribution.
+Credits
+-------
 
-*In no part of the creation of this is reverse engineering involved*. All
-insight used is based on publicly available knowledge and playing of the game.
-
-My right to gather insight into the functioning and principles of individiual
-parts of a copyrighted computer program by means of execution, observation,
-investigation and testing is [protected by norwegian law](https://lovdata.no/lov/2018-06-15-40/§41).
-
-Although I also have some rights to reverse engineer works I have the right to
-use it's more fun to figure out how to do something myself. In addition I'm
-not familiar enough with the laws governing reverse engineering that Github is
-subject to, and I don't want to be nuked from Github.
-
-
-In general I work on this this because it's fun to create a strategy game, I
-already paid for and own a license to the games. I do not receive nor do I
-intend to receive any form of compensation for this. I have no incentive or
-intention to do anything that would infringe on anyones copyright, trademarks
-or other rights.
-
-
-Misc
-----
-
-This is mostly a single-person pet project, so if you want a more serious project,
-try [openage](https://openage.sft.mx/).
-
-It uses the same [library](https://github.com/sandsmark/genieutils) as [AGE
-(Advanced Genie Editor)](https://github.com/sandsmark/AGE), so it should be able to
-handle anything that can be edited by that (and therefore basically all
-community content created for AoE2). Because of this it doesn't need to unpack
-or convert anything, all data files are used as is.
-
-This repo is originally a fork of https://github.com/apreiml/freeaoe, but
-because a lot of stuff doesn't like working on forked repos it is now created
-as a separate repo.
-
-
-TODO (this is probably going to get outdated)
-----
- - Proper victory screen.
- - Unit grouping/formations.
- - Patrolling.
- - Campaign cinematics (mainly just parse the .mm files).
- - Random map RMS script parsing and generating.
- - Performance (especially the path finding).
- - Various refactoring (move VisibilityMap out into separate file, rendering of units out from UnitManager, etc.)
- - Fix edges of walls when dragging.
- - Rest of AI script actions and conditions:
-    - town-under-attack
-    - cc-players-unit-type-count (AI cheat)
-    - game-time
-    - timer-triggered
-    - difficulty
-    - dropsite-min-distance
-    - resource-found
-    - players-stance
- - Angle of arrows
- - Arrows stuck in the ground
- - Upscale shaders (WIP in the `martin/lolshaders` branch)
- - Video support, intro videos etc. (WIP in the `martin/video` branch)
-
-Wishlist/low priority:
- - Proper support for new terrain graphics (Rise of the Rajas stopped shipping the old ones).
- - Map analysis stuff (for RMS and AI).
-
-Done
-----
-Not exhaustive list, mostly in addition to "normal" RTS things, or things not available in other re-implementations.
-
-Compared to other reimplementations as much as possible is fetched from the data files as well, and I try to avoid hardcoding anything, though some is hardcoded in the original game.
-
- * HD Support.
- * Scenarios:
-    * Loading and parsing old and new scenario files (.scn and .scx)
-    * Loading and parsing old and new campaign files (.cpn and .cpx)
-    * All scenario trigger conditions and effects necessary to play the William Wallace tutorial scenario.
- * Villagers:
-    * Automatic switching between builders, lumberjacks, etc.
-    * Carrying resource tracking.
- * Units:
-    * Dying animations.
-    * Creating corpses on death.
-    * Decaying corpses.
-    * Visibility tracking.
-    * Default actions on right click.
-    * Garrisoning.
-    * Ungarrisoning.
- * Buildings:
-    * Construction of buildings.
-    * Training units.
-    * Dragging wall construction.
- * Actions types:
-    * Melee attacks.
-    * Ranged attacks.
-    * Building (buildings).
-    * Moving (on land and arrows/missiles).
-    * Gathering, with automatic dropoff.
-    * Construction.
-    * Flying (birds).
- * Technology:
-    * Research.
-    * Automatic research of implicit technologies.
-    * Unique technologies.
-    * Ages with list of techs.
- * Actions:
-    * Automatic actions (attacking nearby etc.)
-    * Fetching actions for the action panel at the bottom from data files.
-    * Queueing.
- * Terrain rendering:
-    * Slopes/hills.
-    * Blending terrain between tiles.
-    * Fog of war.
- * Unit rendering:
-    * Animations.
-    * Angles.
-    * Unit outline when behind buildings (needs improvement).
-    * Health bar.
-    * Selection outline.
-    * Player colors.
-    * Construction available/unavailable graphics.
-    * Shadows.
-    * Fog of war shading.
-    * Dopplegangers (i. e. persist last seen buildings. etc in fog of war).
- * Sound:
-    * Sound on selection.
-    * Sound when attacking.
-    * Sound when dying.
-    * Sound when training units.
-    * Positional.
-    * Streaming sound (scenario voices, music, etc.).
-    * MIDI support, for music in the trial versions.
- * Civilizations:
-    * Starting resources.
-    * Different UI interface graphics.
-    * Names.
- * Players:
-    * Civs.
-    * Colors.
-    * Ages.
-    * Techs.
-    * Alliances.
-    * Per player visibility.
- * Game assets:
-    * Graphics.
-    * Palettes.
-    * Sounds.
-    * Campaign files.
-    * Scenario files.
-    * Terrain blending files.
-    * Terrain hill shape/lightning files.
-    * UI interface files.
-    * Fog of war graphics.
-    * AI script parsing.
-    * Support for loading basically everything.
-    * Use only original files, don't convert.
- * Game data files:
-    * Graphic info.
-    * Sound info (randomness of sounds etc.)
-    * Unit tasks.
-    * Player colors.
-    * Techs.
-    * Terrain info.
-    * Maps.
-    * Civilizations.
-    * UI info files (button colors etc.)
-    * Random map files (not .rms).
-    * Automatic location of game files if installed (Windows and Linux).
- * UI interface:
-    * Unit info panel.
-    * Unit actions panel.
-    * Resource info labels.
-    * In game buttons/menu.
-    * Home screen.
-    * History screen.
-    * Dialog when starting to find game data.
- * Minimap:
-    * Terrain colors.
-    * Unit colors.
-    * Unit outline types (rectangles vs. diamonds etc.)
-    * Unit outline sizes.
-    * Fog of war.
-    * Camera moving.
- * AI scripts (partial)
-   * Can fully parse scripts, with all tokens recognised.
-   * Most conditions implemented.
-   * Most actions implemented.
-
+The engine is [freeaoe](https://github.com/sandsmark/freeaoe), by Martin
+Sandsmark and contributors. It uses [genieutils](https://github.com/sandsmark/genieutils)
+to read the game's data files directly, without conversion.

@@ -28,5 +28,10 @@ private:
     std::weak_ptr<Unit> m_targetUnit;
     bool m_firing = false;
     bool m_attackGround = false;
+
+    /// Animals (e. g. the boar) go back to where they were when they lose their target
+    void returnHome(const UnitPtr &unit);
+    MapPos m_homePosition;
+    bool m_returnsHome = false;
     float m_frameDelay = 0.f;
 };

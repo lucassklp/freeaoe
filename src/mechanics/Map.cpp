@@ -79,6 +79,24 @@ void Map::setupBasic() noexcept
     getTileAt(18, 5).elevation = 1;
 }
 
+void Map::setupEmpty(const int cols, const int rows, const int terrainId) noexcept
+{
+    cols_ = cols;
+    rows_ = rows;
+
+    tiles_.clear();
+    m_tileUnits.clear();
+
+    MapTile tile;
+    tile.elevation = 0;
+    tile.terrainId = terrainId;
+
+    const size_t tileCount = size_t(cols_) * size_t(rows_);
+    tiles_.resize(tileCount, tile);
+    m_tileUnits.resize(tileCount);
+    m_updated = true;
+}
+
 void Map::setupAllunitsMap() noexcept
 {
     cols_ = 30;

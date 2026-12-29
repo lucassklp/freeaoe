@@ -358,7 +358,7 @@ bool Unit::isDying() const noexcept
     }
 
     // If it is a gatherable resource, check if there is any left
-    if (m_data->CanBeGathered) {
+    if (m_data->CanBeGathered || isHuntable()) {
         for (const ResourceEntry resource : resources) {
             if (resource.second > 0) {
                 return false;
@@ -368,6 +368,12 @@ bool Unit::isDying() const noexcept
 
     // Otherwise we are dying indeed;
     return true;
+}
+
+bool Unit::isHuntable() const noexcept
+{
+    return m_data && (m_data->Class == genie::Unit::PreyAnimal || m_data->Class == genie::Unit::PredatorAnimal ||
+                      m_data->Class == genie::Unit::Livestock);
 }
 
 bool Unit::isDead() const noexcept
@@ -381,7 +387,7 @@ bool Unit::isDead() const noexcept
         return false;
     }
 
-    if (m_data->CanBeGathered) {
+    if (m_data->CanBeGathered || isHuntable()) {
         for (const ResourceEntry &resource : resources) {
             if (resource.second > 0) {
                 return false;
@@ -597,25 +603,42 @@ float Unit::healthLeft() const noexcept
 
 void Unit::updateGraphic()
 {
-    if (hitpointsLeft() <= 0 && !isDying()) {
+    // A foundation that was just placed has no hitpoints yet (they grow with the
+    // construction), but it is not destroyed
+    const bool underConstruction = m_data->Type == genie::Unit::BuildingType && creationProgress() < 1.f;
+    const bool destroyed = hitpointsLeft() <= 0 && (!underConstruction || m_damageTaken > 0);
+
+    if (destroyed && !isDying()) {
         m_renderer->setSprite(m_data->DyingGraphic);
         return;
     }
 
-    if ((actions.m_currentAction && actions.m_currentAction->unitState() != IAction::Idle) || isDying()) {
+    if (underConstruction && !destroyed) {
+        m_renderer->setSprite(m_data->Building.ConstructionGraphicID);
+        return;
+    }
+
+    // On network clients the state comes from the server instead of a local action
+    const bool hasAction = m_hasRemoteState ? m_remoteType != IAction::Type::None : bool(actions.m_currentAction);
+    const IAction::Type actionType = m_hasRemoteState ? m_remoteType : (actions.m_currentAction ? actions.m_currentAction->type : IAction::Type::None);
+    const IAction::UnitState unitState = m_hasRemoteState ? m_remoteUnitState : (actions.m_currentAction ? actions.m_currentAction->unitState() : IAction::Idle);
+
+    if ((hasAction && unitState != IAction::Idle) || isDying()) {
         m_renderer->setPlaySounds(true);
     } else {
         m_renderer->setPlaySounds(false);
     }
 
-    if (!actions.m_currentAction) {
+    if (!hasAction) {
         m_renderer->setSprite(defaultGraphics);
         return;
     }
 
+    const genie::ActionType taskType = m_hasRemoteState ? m_remoteTaskType : actions.m_currentAction->taskType();
+
     SpritePtr graphic;
 
-    switch (actions.m_currentAction->type) {
+    switch (actionType) {
     case IAction::Type::Move:
         for (const genie::Task &task : DataManager::Inst().getTasks(m_data->ID)) {
             if (task.ActionType != genie::ActionType::GatherRebuild && task.ActionType != genie::ActionType::Hunt) {
@@ -644,7 +667,7 @@ void Unit::updateGraphic()
 
         break;
     case IAction::Type::Attack: {
-        if (actions.m_currentAction->unitState() != IAction::UnitState::Attacking) {
+        if (unitState != IAction::UnitState::Attacking) {
             graphic = defaultGraphics;
             break;
         }
@@ -667,16 +690,49 @@ void Unit::updateGraphic()
         break;
     }
     default:
-        graphic = AssetManager::Inst()->getGraphic(actions.taskGraphicId(actions.m_currentAction->taskType(), actions.m_currentAction->unitState()));
+        graphic = AssetManager::Inst()->getGraphic(actions.taskGraphicId(taskType, unitState));
         break;
     }
 
     if (!graphic || !graphic->isValid()) {
-        DBG << "No graphic" << actions.m_currentAction->type << debugName;
+        DBG << "No graphic" << actionType << debugName;
         graphic = defaultGraphics;
     }
 
     m_renderer->setSprite(graphic);
+}
+
+void Unit::setRemoteState(const IAction::Type type, const genie::ActionType taskType, const IAction::UnitState state)
+{
+    if (m_hasRemoteState && type == m_remoteType && taskType == m_remoteTaskType && state == m_remoteUnitState) {
+        return;
+    }
+    m_hasRemoteState = true;
+    m_remoteType = type;
+    m_remoteTaskType = taskType;
+    m_remoteUnitState = state;
+    updateGraphic();
+}
+
+void Unit::setRemoteHitpoints(const float hitpoints, const bool dying)
+{
+    // Only the server says when a unit dies: no hitpoints alone can also be a
+    // foundation that was just placed
+    if (dying) {
+        if (!isDying() && !isDead()) {
+            kill();
+        }
+        return;
+    }
+
+    const float damage = std::max(m_data->HitPoints * creationProgress() - hitpoints, 0.f);
+    if (damage == m_damageTaken) {
+        return;
+    }
+    m_damageTaken = damage;
+    if (hitpointsLeft() > 0) {
+        onDamageTaken(); // the damage graphics (burning buildings...)
+    }
 }
 
 DopplegangerEntity::Ptr DopplegangerEntity::fromEntity(const std::shared_ptr<Entity> &entity)

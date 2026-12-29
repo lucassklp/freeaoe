@@ -44,6 +44,10 @@ public:
 
     bool update(Time time) override;
 
+    /// Tile grid on top of the terrain (toggled with G)
+    void setGridVisible(const bool visible) { if (visible != m_gridVisible) { m_gridVisible = visible; m_camChanged = true; } }
+    bool isGridVisible() const { return m_gridVisible; }
+
     void display() override;
 
     void setMap(const MapPtr &map);
@@ -63,6 +67,7 @@ private:
 
     MapPos m_lastCameraPos;
     bool m_camChanged;
+    bool m_gridVisible = true;
     std::shared_ptr<VisibilityMap> m_visibilityMap;
 
     MapPtr m_map;

@@ -27,3 +27,9 @@ test/data/
 CMakeLists.txt.user.*
 /data/
 /gamedata/
+
+# match logs of the network server
+/logs/
+
+# python bytecode
+__pycache__/

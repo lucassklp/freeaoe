@@ -54,6 +54,8 @@ private:
     bool initialize();
 
     void die();
+    /// Area damage where an area projectile (siege) lands
+    void explode(const std::shared_ptr<Map> &map);
 
     bool m_isFlying = true;
     std::weak_ptr<Unit> m_sourceUnit;
@@ -68,6 +70,7 @@ private:
     std::vector<genie::unit::AttackOrArmor> m_attacks;
 
     float m_blastRadius = 0.f;
+    bool m_exploded = false;
 
     float m_angle = 0.f;
     float m_startingElevation = 0;

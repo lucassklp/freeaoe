@@ -26,6 +26,8 @@
 #include "core/Logger.h"
 #include "core/Utility.h"
 #include "debug/SampleGameFactory.h"
+#include "net/NetClient.h"
+#include "net/NetServer.h"
 #include "global/Config.h"
 #include "resource/AssetManager.h"
 #include "resource/DataManager.h"
@@ -270,7 +272,31 @@ try
 
     genie::ScnFilePtr scenarioFile;
 
-    if (!config.isOptionSet(Config::GameSample) && !config.isOptionSet(Config::SinglePlayer)) {
+    // Network game: --server hosts it, --connect joins one (waits in the lobby until it starts)
+    std::shared_ptr<INetMode> netMode;
+    if (config.isOptionSet(Config::Server)) {
+        std::shared_ptr<net::NetServer> server = std::make_shared<net::NetServer>(net::NetServer::optionsFromConfig());
+        if (!server->open()) {
+            return 1;
+        }
+        if (!config.isOptionSet(Config::GameSample)) {
+            // Only the generated maps and the duel sample have room for 2N players
+            SampleGameFactory::Inst().setSampleFromAlias("arabia");
+        }
+        netMode = server;
+    } else if (config.isOptionSet(Config::Connect)) {
+        net::NetClient::Options options;
+        if (!net::NetClient::optionsFromConfig(options)) {
+            return 1;
+        }
+        std::shared_ptr<net::NetClient> client = std::make_shared<net::NetClient>(options);
+        if (!client->connect()) {
+            return 1;
+        }
+        netMode = client;
+    }
+
+    if (!netMode && !config.isOptionSet(Config::GameSample) && !config.isOptionSet(Config::SinglePlayer)) {
         if (!showHomeScreen(&scenarioFile)) {
             return 0;
         }
@@ -278,7 +304,7 @@ try
     }
 
     Engine engine;
-    if (!engine.setup(scenarioFile)) {
+    if (!engine.setup(scenarioFile, netMode)) {
         return 1;
     }
 

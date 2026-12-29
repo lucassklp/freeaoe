@@ -16,6 +16,7 @@
 
 #include "actions/IAction.h"
 #include "core/Logger.h"
+#include "mechanics/Building.h"
 #include "mechanics/Civilization.h"
 #include "mechanics/Player.h"
 #include "mechanics/Unit.h"
@@ -82,7 +83,9 @@ bool ActionPanel::handleEvent(sf::Event event)
         } else {
             if (button.pressed) {
                 m_dirty = true;
-                handleButtonClick(button);
+                if (!button.disabled) {
+                    handleButtonClick(button);
+                }
             }
             button.pressed = false;
         }
@@ -101,7 +104,14 @@ bool ActionPanel::update(Time /*time*/)
         m_buttonSize = 40;
         m_bottomOffset = 20;
     }
+    Player::Ptr humanPlayer = m_humanPlayer.lock();
+    if (humanPlayer && humanPlayer->researchedCount() != m_researchedCount) {
+        m_researchedCount = humanPlayer->researchedCount();
+        m_buttonsDirty = true;
+    }
+
     if (m_buttonsDirty) {
+        m_buttonsDirty = false;
         m_selectedUnits = m_unitManager->selected().units;
         updateButtons();
         m_dirty = true;
@@ -176,6 +186,16 @@ void ActionPanel::draw()
         case InterfaceButton::Other:
             m_renderTarget->draw(m_commandIcons[button.action], buttonPosition(button.index));
             break;
+        }
+
+        if (button.disabled) {
+            Drawable::Rect shade;
+            shade.rect.setTopLeft(buttonPosition(button.index));
+            shade.rect.setSize(Size(36, 36));
+            shade.filled = true;
+            shade.fillColor = Drawable::Color(0, 0, 0, 150);
+            shade.borderColor = shade.fillColor;
+            m_renderTarget->draw(shade);
         }
 //        m_renderTarget->draw(button.tex, buttonPosition(button.index));
     }
@@ -391,6 +411,7 @@ void ActionPanel::updateButtons()
             break;
         }
         case genie::ActionType::Build: {
+            // Both building pages go back to the villager's main commands
             InterfaceButton backButton;
             backButton.action = Command::PreviousPage;
             backButton.index = 14;
@@ -509,8 +530,26 @@ void ActionPanel::addResearchButtons(const std::shared_ptr<Unit> &unit)
     }
 
     bool hasNext = false;
+    const Building::Ptr building = Building::fromUnit(unit);
+
+    // Several techs share a button (e. g. the ages): show the one that can be
+    // done now, or else the next one, disabled, if it only waits on buildings
+    std::unordered_map<int, InterfaceButton> buttonsByIndex;
 
     for (const genie::Tech *tech : techs) {
+        const int techId = player->civilization.techId(tech);
+        if (player->hasResearched(techId)) {
+            continue;
+        }
+        if (building && building->isResearchQueued(tech)) {
+            continue;
+        }
+
+        const bool available = player->researchAvailable(techId);
+        if (!available && !player->researchPendingBuildings(techId)) {
+            continue;
+        }
+
         if (tech->ButtonID > m_buttonOffset + 15) {
             hasNext = true;
             continue;
@@ -522,11 +561,18 @@ void ActionPanel::addResearchButtons(const std::shared_ptr<Unit> &unit)
         button.index = std::max(tech->ButtonID - 1, 0);
         button.tech = tech;
         button.iconId = tech->IconID;
+        button.disabled = !available;
 
-        currentButtons.push_back(button);
-
+        std::unordered_map<int, InterfaceButton>::iterator existing = buttonsByIndex.find(button.index);
+        if (existing != buttonsByIndex.end() && (!existing->second.disabled || button.disabled)) {
+            continue;
+        }
+        buttonsByIndex[button.index] = button;
     }
 
+    for (const std::pair<const int, InterfaceButton> &entry : buttonsByIndex) {
+        currentButtons.push_back(entry.second);
+    }
 
     if (hasNext) {
         InterfaceButton rightButton;
@@ -627,6 +673,7 @@ void ActionPanel::handleButtonClick(const ActionPanel::InterfaceButton &button)
         m_unitManager->enqueueProduceUnit(button.unit, m_selectedUnits);
     } else if (button.type == InterfaceButton::Research) {
         m_unitManager->enqueueResearch(button.tech, m_selectedUnits);
+        m_buttonsDirty = true;
     } else if (button.type == InterfaceButton::AttackStance) {
         Unit::Stance newStance = Unit::Stance::Aggressive;
         switch(button.action) {
@@ -646,6 +693,9 @@ void ActionPanel::handleButtonClick(const ActionPanel::InterfaceButton &button)
             return;
         }
 
+        if (m_unitManager->commandSink()) {
+            m_unitManager->commandSink()->setStance(m_unitManager->ownSelectedUnits(), int(newStance));
+        }
         for (const Unit::Ptr &unit : m_selectedUnits) {
             unit->stance = newStance;
         }
@@ -664,11 +714,19 @@ void ActionPanel::handleButtonClick(const ActionPanel::InterfaceButton &button)
             m_currentPage = 0;
             break;
         case Command::Stop:
+            if (m_unitManager->commandSink()) {
+                m_unitManager->commandSink()->stop(m_unitManager->ownSelectedUnits());
+                break;
+            }
             for (const Unit::Ptr &unit : m_unitManager->selected()) {
                 unit->actions.clearActionQueue();
             }
             break;
         case Command::Kill:
+            if (m_unitManager->commandSink()) {
+                m_unitManager->commandSink()->deleteUnits(m_unitManager->ownSelectedUnits());
+                break;
+            }
             for (const Unit::Ptr &unit : m_unitManager->selected()) {
                 unit->kill();
             }
