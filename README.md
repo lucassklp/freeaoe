@@ -24,7 +24,7 @@ A reproducible arena for writing and comparing real-time strategy AIs:
 - **NxN matches**, from 1v1 to 4v4, on generated maps (`arabia`, `arena`)
   with a fixed seed, or on a small duel map (`duel`).
 - **Any language.** The protocol is documented byte by byte in
-  [doc/net-api.md](doc/net-api.md) (in Portuguese); all you need is to send UDP
+  [doc/net-api.md](doc/net-api.md); all you need is to send UDP
   datagrams. Ready-made libraries exist for Python and C#.
 - **Observers and logs.** A window can watch the match through a player's
   eyes, and the server writes a log of every match for later analysis.

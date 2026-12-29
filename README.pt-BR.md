@@ -26,7 +26,7 @@ real:
 - **Partidas NxN**, de 1x1 a 4x4, em mapas gerados (`arabia`, `arena`) com
   semente fixa, ou num mapa pequeno de duelo (`duel`).
 - **Qualquer linguagem.** O protocolo é documentado byte a byte em
-  [doc/net-api.md](doc/net-api.md); basta mandar datagramas UDP. Há
+  [doc/net-api.pt-BR.md](doc/net-api.pt-BR.md); basta mandar datagramas UDP. Há
   bibliotecas prontas em Python e C#.
 - **Observadores e logs.** Uma janela pode assistir à partida pelos olhos de
   um jogador, e o servidor grava um log de cada partida para análise depois.
@@ -179,11 +179,11 @@ Escrevendo um bot
 
 - **Python:** [tools/netclient/python/aoe_client.py](tools/netclient/python/aoe_client.py),
   com o exemplo [basic_controls.py](tools/netclient/python/basic_controls.py).
-- **C#:** a biblioteca em [tools/netclient/csharp/](tools/netclient/csharp/README.md),
+- **C#:** a biblioteca em [tools/netclient/csharp/](tools/netclient/csharp/README.pt-BR.md),
   que representa a partida como objetos (`villager.BuildAsync(...)`,
   `townCenter.TrainVillagersAsync()`, `monk.ConvertAsync(...)`).
 - **Outra linguagem:** o protocolo completo, com um cliente mínimo só com
-  socket UDP, está em [doc/net-api.md](doc/net-api.md).
+  socket UDP, está em [doc/net-api.pt-BR.md](doc/net-api.pt-BR.md).
 
 Aviso legal
 -----------
