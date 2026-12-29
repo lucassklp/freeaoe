@@ -102,8 +102,10 @@ IAction::UpdateResult ActionAttack::update(Time time)
 
     // Need to use this more complex thing because when checking distance to a target
     // we need to find the distance to the closest part of it, not the center of the unit.
+    // Against walls and buildings: the gap between the squares, and what the
+    // pathfinding grid lets us get to
     const float distance = (targetUnit ?
-                unit->distanceTo(targetUnit) :
+                ActionMove::reachGap(*unit, *targetUnit) - ActionMove::reachSlack(*targetUnit) :
                 unit->distanceTo(m_targetPosition)
         ) / Constants::TILE_SIZE; // everything is defined by tile size in the dat files
 
@@ -118,7 +120,13 @@ IAction::UpdateResult ActionAttack::update(Time time)
         }
         DBG << unit->debugName << "is too far away" << distance << unit->data()->Combat.MaxRange;
 
-        std::shared_ptr<ActionMove> moveAction = ActionMove::moveUnitTo(unit, targetUnit);
+        // Attacking the ground there is no unit to walk to, only the spot
+        std::shared_ptr<ActionMove> moveAction = targetUnit ?
+                    ActionMove::moveUnitTo(unit, targetUnit) :
+                    ActionMove::moveUnitTo(unit, m_targetPosition, m_task);
+        if (!moveAction) {
+            return IAction::UpdateResult::Failed;
+        }
 
         moveAction->maxDistance = unit->data()->Combat.MaxRange * Constants::TILE_SIZE;
         unit->actions.prependAction(moveAction);

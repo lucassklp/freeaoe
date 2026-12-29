@@ -7,6 +7,8 @@
 #include <genie/dat/Unit.h>
 #include <genie/dat/unit/../ResourceUsage.h>
 #include <genie/dat/unit/Creatable.h>
+#include <genie/dat/Graphic.h>
+#include "render/GraphicRender.h"
 #include <stdint.h>
 #include <algorithm>
 #include <limits>
@@ -316,6 +318,150 @@ void Building::applyBuildingTechs() noexcept
     }
 }
 
+bool Building::gateHasOwnUnitClose() const noexcept
+{
+    const MapPtr map = this->map();
+    if (!map) {
+        return false;
+    }
+
+    // Right at the gate, or a step away from it
+    const MapPos center = position();
+    const float reachX = (data()->Size.x + 1.f) * Constants::TILE_SIZE_F;
+    const float reachY = (data()->Size.y + 1.f) * Constants::TILE_SIZE_F;
+    const int firstColumn = std::max(int((center.x - reachX) / Constants::TILE_SIZE_F) - 1, 0);
+    const int lastColumn = std::min(int((center.x + reachX) / Constants::TILE_SIZE_F) + 1, map->columnCount() - 1);
+    const int firstRow = std::max(int((center.y - reachY) / Constants::TILE_SIZE_F) - 1, 0);
+    const int lastRow = std::min(int((center.y + reachY) / Constants::TILE_SIZE_F) + 1, map->rowCount() - 1);
+
+    for (int row = firstRow; row <= lastRow; row++) {
+        for (int column = firstColumn; column <= lastColumn; column++) {
+            for (const std::weak_ptr<Entity> &entity : map->entitiesAt(column, row)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || other->playerId() != playerId() || !other->isAlive() || other->data()->Speed <= 0.f ||
+                        other->data()->Type >= genie::Unit::BuildingType) {
+                    continue;
+                }
+                const MapPos pos = other->position();
+                const float radius = other->data()->Size.x * Constants::TILE_SIZE_F;
+                if (std::abs(pos.x - center.x) < reachX + radius && std::abs(pos.y - center.y) < reachY + radius) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+namespace {
+
+/// The open door for a closed one: the data has e. g. GTAA3 turn into GTAB2,
+/// the open door of the age before, so look for GTAB3 first
+const genie::Unit *openDoorFor(const genie::Unit &closed, const Civilization &civilization)
+{
+    const std::string &name = closed.Name;
+    if (name.size() >= 4 && name[3] == 'A') {
+        std::string openName = name;
+        openName[3] = 'B';
+        for (size_t id = 0; id < civilization.unitCount(); id++) {
+            const genie::Unit &candidate = civilization.unitData(uint32_t(id));
+            if (candidate.Class == genie::Unit::Gate && candidate.Name == openName) {
+                return &candidate;
+            }
+        }
+    }
+    if (closed.Building.TransformUnit < 0) {
+        return nullptr;
+    }
+    return &civilization.unitData(uint32_t(closed.Building.TransformUnit));
+}
+
+/// Which graphics to draw the open door with: the door and its parts
+std::vector<std::pair<int, int>> doorGraphics(const genie::Unit &closed, const genie::Unit &open)
+{
+    std::vector<std::pair<int, int>> replacements;
+    const int closedGraphic = closed.StandingGraphic.first;
+    const int openGraphic = open.StandingGraphic.first;
+    if (closedGraphic < 0 || openGraphic < 0) {
+        return replacements;
+    }
+    replacements.emplace_back(closedGraphic, openGraphic);
+    const std::vector<genie::GraphicDelta> &closedParts = DataManager::Inst().getGraphic(closedGraphic).Deltas;
+    const std::vector<genie::GraphicDelta> &openParts = DataManager::Inst().getGraphic(openGraphic).Deltas;
+    for (size_t i = 0; i < closedParts.size() && i < openParts.size(); i++) {
+        if (closedParts[i].GraphicID >= 0 && openParts[i].GraphicID >= 0) {
+            replacements.emplace_back(closedParts[i].GraphicID, openParts[i].GraphicID);
+        }
+    }
+    return replacements;
+}
+
+} // namespace
+
+bool Building::updateGate(const Time time) noexcept
+{
+    static constexpr Time CloseDelay = 1000; // so it doesn't flap while the units go through
+
+    if (creationProgress() < 1.f || !isAlive()) {
+        return false;
+    }
+    const Player::Ptr owner = player().lock();
+    if (!owner) {
+        return false;
+    }
+
+    // The gate is drawn twice: its own graphic has the door as some of its
+    // parts, and the door annex is on the map and drawn over it. Both have to
+    // show the same door, or it looks open and closed at once
+    Unit *doorAnnex = nullptr;
+    for (const Annex &annex : annexes) {
+        const genie::Unit *door = annex.unit ? annex.unit->data() : nullptr;
+        if (door && door->Class == genie::Unit::Gate && door->Building.TransformUnit >= 0) {
+            doorAnnex = annex.unit.get();
+            break;
+        }
+    }
+    if (!doorAnnex) {
+        return false;
+    }
+    const genie::Unit &closed = m_gateOpen && m_closedDoor ? *m_closedDoor : *doorAnnex->data();
+
+    // Drawn anew (e. g. the next age): the gate is closed again, so the door too
+    if (m_gateOpen && renderer().sprite().get() != m_gateSprite) {
+        doorAnnex->setUnitData(closed);
+        m_gateOpen = false;
+        m_closedDoor = nullptr;
+    }
+
+    if (gateHasOwnUnitClose()) {
+        m_gateLastUsed = time;
+    }
+    const bool open = m_gateLastUsed > 0 && time - m_gateLastUsed < CloseDelay;
+    if (open == m_gateOpen) {
+        return false;
+    }
+
+    const genie::Unit *openDoor = openDoorFor(closed, owner->civilization);
+    if (!openDoor) {
+        return false;
+    }
+    std::vector<std::pair<int, int>> replacements = doorGraphics(closed, *openDoor);
+    if (open) {
+        m_closedDoor = &closed;
+        doorAnnex->setUnitData(*openDoor);
+    } else {
+        for (std::pair<int, int> &replacement : replacements) {
+            std::swap(replacement.first, replacement.second);
+        }
+        doorAnnex->setUnitData(closed);
+        m_closedDoor = nullptr;
+    }
+    renderer().replaceDeltaGraphics(replacements);
+    m_gateOpen = open;
+    m_gateSprite = renderer().sprite().get();
+    return true;
+}
+
 float Building::productionTime() const noexcept
 {
     if (!m_currentProduct) {
@@ -348,6 +494,10 @@ bool Building::update(Time time) noexcept
     m_lastUpdateTime = time;
 
     bool updated = Unit::update(time);
+
+    if (data()->Class == genie::Unit::Gate && !annexes.empty()) {
+        updated = updateGate(time) || updated;
+    }
 
     if (m_currentProduct) {
         m_productionProgress += deltaTime * 0.0015;

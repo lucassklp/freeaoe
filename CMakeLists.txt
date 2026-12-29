@@ -238,6 +238,16 @@ set(MECHANICS_SRC
     src/mechanics/GameState.cpp
     src/mechanics/GameState.h
     src/mechanics/Map.cpp
+    src/mechanics/pathfinding/FlowField.cpp
+    src/mechanics/pathfinding/FlowField.h
+    src/mechanics/pathfinding/GridAStar.cpp
+    src/mechanics/pathfinding/GridAStar.h
+    src/mechanics/pathfinding/HierarchicalGraph.cpp
+    src/mechanics/pathfinding/HierarchicalGraph.h
+    src/mechanics/pathfinding/PassabilityGrid.cpp
+    src/mechanics/pathfinding/PathfindingService.cpp
+    src/mechanics/pathfinding/PathfindingService.h
+    src/mechanics/pathfinding/PassabilityGrid.h
     src/mechanics/Map.h
     src/mechanics/Player.cpp
     src/mechanics/Player.h
@@ -432,6 +442,10 @@ if (BUILD_TESTS)
     # Protocol, team vision, command checks and conversion; needs the game data like the other tests
     add_executable(net-test src/test/net-test.cpp $<TARGET_OBJECTS:freeaoe_common>)
     target_link_libraries(net-test ${ALL_LIBRARIES})
+
+    # Pathfinding on small hand-made maps; needs the game data
+    add_executable(path-test src/test/path-test.cpp $<TARGET_OBJECTS:freeaoe_common>)
+    target_link_libraries(path-test ${ALL_LIBRARIES})
 endif()
 
 if (ENABLE_SANITIZERS)

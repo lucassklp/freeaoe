@@ -37,6 +37,9 @@
 #include "mechanics/UnitManager.h"
 #include "mechanics/Player.h"
 #include "mechanics/Map.h"
+#include "actions/ActionMove.h"
+#include "mechanics/pathfinding/HierarchicalGraph.h"
+#include "mechanics/pathfinding/PathfindingService.h"
 
 #include "resource/LanguageManager.h"
 #include "render/Camera.h"
@@ -47,6 +50,7 @@
 #include <SFML/Graphics/RenderTarget.hpp>
 
 #include <iostream>
+#include <set>
 #include <render/GraphicRender.h>
 
 std::unordered_map<GameType, ResourceMap> GameState::defaultStartingResources = {
@@ -144,8 +148,26 @@ bool GameState::init()
     }
 
     map_->updateMapData();
+    preparePathfinding();
 
     return true;
+}
+
+void GameState::preparePathfinding()
+{
+    // One graph for each kind of ground and size of the units that walk
+    std::set<std::pair<int, int>> prepared;
+    for (const Unit::Ptr &unit : m_unitManager->units()) {
+        const genie::Unit *data = unit->data();
+        if (!data || data->Speed <= 0.f) {
+            continue;
+        }
+        const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
+        if (!prepared.emplace(data->TerrainRestriction, clearance).second) {
+            continue;
+        }
+        pathfinding::PathfindingService::Inst().prepare(ActionMove::searchRulesFor(*unit, *map_));
+    }
 }
 
 bool GameState::update(Time time)

@@ -149,6 +149,7 @@ CommandExecutor::Result CommandExecutor::move(const int playerId, const CommandM
     target.z = map->elevationAt(target);
 
     int moved = 0;
+    std::vector<Unit::Ptr> walkers;
     for (const Unit::Ptr &unit : units) {
         if (const Building::Ptr building = Building::fromUnit(unit)) {
             // Buildings get a gather point
@@ -159,9 +160,10 @@ CommandExecutor::Result CommandExecutor::move(const int playerId, const CommandM
         if (unit->data()->Speed <= 0.f) {
             continue;
         }
-        m_state.unitManager()->moveUnitTo(unit, target);
+        walkers.push_back(unit);
         moved++;
     }
+    m_state.unitManager()->moveUnitsTo(walkers, target);
     if (!moved) {
         return refuse(ResultCode::NoTask, "none of the units can move");
     }

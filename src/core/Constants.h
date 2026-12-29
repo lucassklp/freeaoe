@@ -23,6 +23,13 @@ namespace Constants {
 static constexpr int TILE_SIZE = 48;
 static constexpr float TILE_SIZE_F = 48.f;
 
+/// Game seconds in a millisecond: what the animations, training, gathering
+/// etc. run on (one game second is about 667 ms)
+static constexpr float GAME_SECONDS_PER_MS = 0.0015f;
+/// Speeds in the data are in tiles per game second; this makes them map
+/// units per millisecond, on the same clock as the walking animations
+static constexpr float SPEED_TO_MAP_UNITS_PER_MS = TILE_SIZE_F * GAME_SECONDS_PER_MS;
+
 static constexpr int MAP_MAX_SIZE = 255;
 
 // Isometric sizes:

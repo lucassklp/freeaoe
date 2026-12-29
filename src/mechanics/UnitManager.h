@@ -206,6 +206,13 @@ public:
     void onCursorPositionChanged(const ScreenPos &pos, const CameraPtr &camera);
     const TaskSet &currentActionUnderCursor() const { return m_tasksUnderCursor; }
     void moveUnitTo(const Unit::Ptr &unit, const MapPos &targetPos);
+
+    /// From this many units moved together they spread out around the
+    /// target, and the ones of a kind share one flow field to get there
+    static constexpr size_t GroupMoveMinimum = 8;
+
+    /// Moves them all to around the target, together (see GroupMoveMinimum)
+    void moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos);
     void selectAttackTarget();
     void selectGarrisonTarget();
 

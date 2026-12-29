@@ -335,6 +335,22 @@ void Unit::kill() noexcept
 {
     m_damageTaken = data()->HitPoints;
 
+    // Takes no room any more, and neither do the parts (e. g. the door of a
+    // gate), which are on the map too but not drawn
+    const MapPtr map = this->map();
+    if (map) {
+        map->removeObstacle(id);
+    }
+    for (Annex &annex : annexes) {
+        if (!annex.unit) {
+            continue;
+        }
+        annex.unit->m_damageTaken = annex.unit->data()->HitPoints;
+        if (map) {
+            map->removeObstacle(annex.unit->id);
+        }
+    }
+
     m_renderer->setPlaySounds(true);
     m_renderer->setSprite(m_data->DyingGraphic);
 
@@ -584,6 +600,11 @@ void Unit::forEachVisibleTile(const std::function<void (const int, const int)> &
             }
         }
     }
+}
+
+bool Unit::wasKilled() const noexcept
+{
+    return m_data && m_data->HitPoints > 0 && m_damageTaken >= m_data->HitPoints;
 }
 
 float Unit::hitpointsLeft() const noexcept

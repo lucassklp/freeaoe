@@ -15,6 +15,139 @@
 #endif
 
 #include <SFML/Graphics.hpp>
+#include <genie/dat/Unit.h>
+
+#include <algorithm>
+#include <unordered_set>
+
+namespace {
+
+const Unit::Annex *gateDoorOf(const Unit &unit)
+{
+    if (unit.data()->Class != genie::Unit::Gate) {
+        return nullptr;
+    }
+    for (const Unit::Annex &annex : unit.annexes) {
+        const genie::Unit *data = annex.unit ? annex.unit->data() : nullptr;
+        if (data && data->Class == genie::Unit::Gate && data->Building.TransformUnit >= 0) {
+            return &annex;
+        }
+    }
+    return nullptr;
+}
+
+/// A gate is one graphic, but four tiles long: a post, the door and a post.
+/// Sorted by its center, what stands next to a post goes wrong, so each part
+/// is sorted by where it stands; and what is in the doorway is in front of
+/// the door. The door annex is drawn by the gate already.
+} // namespace
+
+std::vector<UnitsRenderer::DrawPiece> UnitsRenderer::drawPieces(const std::vector<Unit::Ptr> &units)
+{
+    struct Doorway {
+        MapPos center;
+        float halfX = 0.f, halfY = 0.f;
+        float depth = 0.f;
+        int along = -1; // 0 along x, 1 along y, -1 diagonal (flat on the screen or edge on)
+        float halfLength = 0.f; // of the whole gate
+    };
+    std::vector<Doorway> doorways;
+    std::unordered_set<const Unit *> doors;
+    for (const Unit::Ptr &unit : units) {
+        if (const Unit::Annex *door = gateDoorOf(*unit)) {
+            doors.insert(door->unit.get());
+            Doorway doorway;
+            doorway.center = unit->position() + door->offset;
+            doorway.halfX = door->unit->data()->Size.x * Constants::TILE_SIZE_F;
+            doorway.halfY = door->unit->data()->Size.y * Constants::TILE_SIZE_F;
+            doorway.depth = doorway.center.toScreen().y;
+            if (doorway.halfX > doorway.halfY) {
+                doorway.along = 0;
+            } else if (doorway.halfY > doorway.halfX) {
+                doorway.along = 1;
+            }
+            // The door and what of the posts next to it can be in front of a unit
+            doorway.halfLength = std::max(doorway.halfX, doorway.halfY) + Constants::TILE_SIZE_F;
+            doorways.push_back(doorway);
+        }
+    }
+
+    std::vector<DrawPiece> pieces;
+    pieces.reserve(units.size());
+    for (const Unit::Ptr &unit : units) {
+        if (doors.count(unit.get())) {
+            continue;
+        }
+
+        if (gateDoorOf(*unit)) {
+            const std::vector<ScreenPos> offsets = unit->renderer().partOffsets();
+            bool decorated = false;
+            for (const ScreenPos &offset : offsets) {
+                // Offsets are in the image, y down
+                const MapPos at = unit->position() + ScreenPos(offset.x, -offset.y).toMap(0.f);
+                DrawPiece piece;
+                piece.unit = unit;
+                piece.depth = at.toScreen().y;
+                piece.x = at.toScreen().x;
+                piece.whole = false;
+                piece.partOffset = offset;
+                piece.decorations = offset == ScreenPos(0, 0);
+                decorated = decorated || piece.decorations;
+                pieces.push_back(piece);
+            }
+            if (!offsets.empty()) {
+                if (!decorated) {
+                    pieces[pieces.size() - offsets.size()].decorations = true;
+                }
+                continue;
+            }
+        }
+
+        DrawPiece piece;
+        piece.unit = unit;
+        piece.depth = MapPositionSorter::depth(unit);
+        piece.x = unit->position().toScreen().x;
+        const MapPos position = unit->position();
+        const float radius = unit->data()->Size.x * Constants::TILE_SIZE_F;
+        // Only what walks through: walls and buildings next to the gate are
+        // blocks like its posts, sorted the same way
+        const bool walks = unit->data()->Type < genie::Unit::BuildingType && unit->data()->Speed > 0.f;
+        for (const Doorway &doorway : doorways) {
+            if (!walks) {
+                break;
+            }
+            const float dx = position.x - doorway.center.x;
+            const float dy = position.y - doorway.center.y;
+            // The door is two tiles long, so its middle doesn't say what is in
+            // front of it: what side of the gate the unit is on does
+            static constexpr float Reach = 3.f * Constants::TILE_SIZE_F; // tall units reach over it from there
+            static constexpr float Step = 0.01f;
+            int side = 0; // 1 in front, -1 behind
+            if (std::abs(dx) <= doorway.halfX + radius && std::abs(dy) <= doorway.halfY + radius) {
+                side = 1; // in the doorway: on top of the door
+            } else if (doorway.along == 0 && std::abs(dx) <= doorway.halfLength && std::abs(dy) <= Reach) {
+                side = dy < 0.f ? 1 : -1;
+            } else if (doorway.along == 1 && std::abs(dy) <= doorway.halfLength && std::abs(dx) <= Reach) {
+                side = dx > 0.f ? 1 : -1;
+            }
+            if (side > 0) {
+                piece.depth = std::min(piece.depth, doorway.depth - Step);
+            } else if (side < 0) {
+                piece.depth = std::max(piece.depth, doorway.depth + Step);
+            }
+        }
+        pieces.push_back(piece);
+    }
+
+    // Back to front; the units come in sorted, so equal ones keep that order
+    std::stable_sort(pieces.begin(), pieces.end(), [](const DrawPiece &a, const DrawPiece &b) {
+        if (a.depth != b.depth) {
+            return a.depth > b.depth;
+        }
+        return a.x > b.x;
+    });
+    return pieces;
+}
 
 void UnitsRenderer::begin(const std::shared_ptr<IRenderTarget> &renderTarget)
 {
@@ -148,14 +281,15 @@ void UnitsRenderer::render(const std::shared_ptr<IRenderTarget> &renderTarget, c
     }
     std::reverse(visibleUnits.begin(), visibleUnits.end());
 
-    for (const Unit::Ptr &unit : visibleUnits) {
+    for (const DrawPiece &piece : drawPieces(visibleUnits)) {
+        const Unit::Ptr &unit = piece.unit;
         const int blinkTimeLeft = unitManager->targetBlinkTimeLeft(unit->id);
 
         const bool blinkingAsTarget = blinkTimeLeft > 0 &&
                 (((blinkTimeLeft) / 500) % 2 != 0) &&
                 unit->isAlive();
 
-        if (blinkingAsTarget || unitManager->selected().contains(unit)) {
+        if (piece.decorations && (blinkingAsTarget || unitManager->selected().contains(unit))) {
             Drawable::Circle circle;
             circle.filled = false;
             circle.borderSize = 1;
@@ -272,7 +406,11 @@ void UnitsRenderer::render(const std::shared_ptr<IRenderTarget> &renderTarget, c
         }
 
         const ScreenPos pos = camera->absoluteScreenPos(unit->position());
-        unit->renderer().render(*renderTarget, pos, RenderType::Base);
+        if (piece.whole) {
+            unit->renderer().render(*renderTarget, pos, RenderType::Base);
+        } else {
+            unit->renderer().renderPart(*renderTarget, pos, RenderType::Base, piece.partOffset);
+        }
 
 
 #ifdef DEBUG_PATHFINDING

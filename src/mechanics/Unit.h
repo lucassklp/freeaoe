@@ -230,6 +230,8 @@ struct Unit : public Entity
 
     /// Number of hitpoints left, taking creation progress into account
     float hitpointsLeft() const noexcept;
+    /// Killed (dying or dead), not just unfinished: a foundation has no hit points yet
+    bool wasKilled() const noexcept;
 
     /// Percentage of health left
     float healthLeft() const noexcept;

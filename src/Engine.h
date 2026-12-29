@@ -95,6 +95,7 @@ private:
     void showMenu();
     bool updateUi(const std::shared_ptr<GameState> &state);
     std::shared_ptr<VisibilityMap> displayedVisibility(const std::shared_ptr<GameState> &state) const;
+    bool switchControlledPlayer(const std::shared_ptr<GameState> &state);
     bool updateNetStatus();
 
     std::shared_ptr<sf::RenderWindow> renderWindow_;

@@ -132,6 +132,8 @@ private:
     void setupScenario();
     void setupGame();
     void updateTeamResult();
+    /// Starts building the graphs for long paths of the units there are
+    void preparePathfinding();
 
     GameState(const GameState &other) = delete;
 

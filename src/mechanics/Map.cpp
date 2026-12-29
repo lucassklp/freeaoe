@@ -32,6 +32,7 @@
 #include "core/Utility.h"
 #include "resource/TerrainSprite.h"
 #include "mechanics/Entity.h"
+#include "mechanics/Unit.h"
 
 #include <genie/script/scn/MapDescription.h>
 
@@ -54,6 +55,8 @@ void Map::setupBasic() noexcept
     const size_t tileCount = size_t(cols_) * size_t(rows_); // explicit casting to silence static analyzers
     tiles_.resize(tileCount, grass);
     m_tileUnits.resize(tileCount);
+    m_passability.reset(cols_, rows_);
+    m_terrainVersion++;
 
     for (int i=6; i<10; i++) {
         getTileAt(0, i).terrainId = 2;
@@ -94,6 +97,8 @@ void Map::setupEmpty(const int cols, const int rows, const int terrainId) noexce
     const size_t tileCount = size_t(cols_) * size_t(rows_);
     tiles_.resize(tileCount, tile);
     m_tileUnits.resize(tileCount);
+    m_passability.reset(cols_, rows_);
+    m_terrainVersion++;
     m_updated = true;
 }
 
@@ -111,6 +116,8 @@ void Map::setupAllunitsMap() noexcept
     const size_t tileCount = size_t(cols_) * size_t(rows_); // explicit cast -> silent static analyzers
     tiles_.resize(tileCount, water);
     m_tileUnits.resize(tileCount);
+    m_passability.reset(cols_, rows_);
+    m_terrainVersion++;
 
     // add some grass
     for (int i = 0; i < 20; i++) {
@@ -172,6 +179,8 @@ void Map::create(const genie::ScnMap &mapDescription)
     const size_t tileCount = size_t(cols_) * size_t(rows_); // explicit casts make static analyzers (lgtm) happy
     tiles_.resize(tileCount);
     m_tileUnits.resize(tileCount);
+    m_passability.reset(cols_, rows_);
+    m_terrainVersion++;
 
     for (size_t i = 0; i < tiles_.size(); i++) {
         const int col = i % cols_;
@@ -251,6 +260,7 @@ void Map::setTileAt(unsigned col, unsigned row, unsigned id) noexcept
     }
 
     tiles_[index].terrainId = id;
+    m_terrainVersion++;
     m_updated = true;
 }
 
@@ -263,6 +273,7 @@ bool Map::updateTileAt(const int col, const int row, unsigned id) noexcept
     }
 
     tiles_[index].terrainId = id;
+    m_terrainVersion++;
     tiles_[index].frame = AssetManager::Inst()->getTerrain(tiles_[index].terrainId)->coordinatesToFrame(col, row);
     for (int col_ = std::max(col - 1, 0); col_ < std::min(col + 2, cols_); col_++) {
         for (int row_ = std::max(row - 1, 0); row_ < std::min(row + 2, rows_); row_++) {
@@ -288,6 +299,8 @@ bool Map::updateTileAt(const int col, const int row, unsigned id) noexcept
 
 void Map::removeEntityAt(unsigned int col, unsigned int row, const size_t entityId) noexcept
 {
+    m_passability.remove(entityId);
+
     unsigned int index = row * cols_ + col;
 
     if (IS_UNLIKELY(index >= m_tileUnits.size())) {
@@ -295,6 +308,13 @@ void Map::removeEntityAt(unsigned int col, unsigned int row, const size_t entity
         return;
     }
 
+    if (removeEntityFromTile(index, entityId)) {
+        emit(Signals::UnitsChanged);
+    }
+}
+
+bool Map::removeEntityFromTile(const unsigned int index, const size_t entityId) noexcept
+{
     std::vector<std::weak_ptr<Entity>>::iterator it=m_tileUnits[index].begin();
     while (it != m_tileUnits[index].end()) {
         if (it->expired()) {
@@ -309,14 +329,12 @@ void Map::removeEntityAt(unsigned int col, unsigned int row, const size_t entity
 
         if (entity->id == entityId) {
             m_tileUnits[index].erase(it);
-
-            emit(Signals::UnitsChanged);
-
-            return;
+            return true;
         }
 
         it++;
     }
+    return false;
 }
 
 void Map::addEntityAt(int col, int row, const EntityPtr &entity, int foundationTerrain) noexcept
@@ -329,7 +347,7 @@ void Map::addEntityAt(int col, int row, const EntityPtr &entity, int foundationT
     }
 
     // just to be sure
-    removeEntityAt(col, row, entity->id);
+    removeEntityFromTile(index, entity->id);
 
     m_tileUnits[index].push_back(entity);
 
@@ -337,6 +355,13 @@ void Map::addEntityAt(int col, int row, const EntityPtr &entity, int foundationT
 
     if (!entity->isUnit()) {
         return;
+    }
+
+    if (const Unit::Ptr unit = Unit::fromEntity(entity)) {
+        const std::vector<pathfinding::Footprint> footprints = pathfinding::PassabilityGrid::gridFootprintsOf(*unit);
+        if (!footprints.empty()) {
+            m_passability.add(entity->id, footprints);
+        }
     }
 
     if (foundationTerrain < 0) {
@@ -369,8 +394,33 @@ void Map::addEntityAt(int col, int row, const EntityPtr &entity, int foundationT
 
 
 
+pathfinding::MapSnapshot Map::pathfindingSnapshot() const noexcept
+{
+    if (!m_terrainSnapshot || m_terrainSnapshotVersion != m_terrainVersion) {
+        std::shared_ptr<std::vector<uint16_t>> terrain = std::make_shared<std::vector<uint16_t>>(tiles_.size());
+        for (size_t i = 0; i < tiles_.size(); i++) {
+            (*terrain)[i] = uint16_t(std::min<uint32_t>(tiles_[i].terrainId, UINT16_MAX));
+        }
+        m_terrainSnapshot = std::move(terrain);
+        m_terrainSnapshotVersion = m_terrainVersion;
+    }
+
+    const pathfinding::ObstacleCells &cells = m_passability.cells();
+    if (!m_cellsSnapshot || m_cellsSnapshot->version() != cells.version()) {
+        m_cellsSnapshot = std::make_shared<pathfinding::ObstacleCells>(cells);
+    }
+
+    pathfinding::MapSnapshot snapshot;
+    snapshot.cells = m_cellsSnapshot;
+    snapshot.terrain = m_terrainSnapshot;
+    snapshot.columns = cols_;
+    snapshot.rows = rows_;
+    return snapshot;
+}
+
 void Map::updateMapData() noexcept
 {
+    m_terrainVersion++;
     TIME_THIS;
 
     // Not the most efficient, but meh

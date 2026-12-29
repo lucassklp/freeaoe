@@ -37,12 +37,17 @@
 #include "mechanics/Player.h"
 #include "resource/Sprite.h"
 #include "Map.h"
+#include "mechanics/pathfinding/FlowField.h"
+#include "mechanics/pathfinding/HierarchicalGraph.h"
+#include "mechanics/pathfinding/PathfindingService.h"
 
 #include <genie/Types.h>
 #include <genie/dat/Unit.h>
 #include <genie/dat/unit/Action.h>
 
 #include <algorithm>
+#include <map>
+#include <tuple>
 #include <utility>
 
 namespace genie {
@@ -554,18 +559,19 @@ void UnitManager::onRightClick(const ScreenPos &screenPos, const CameraPtr &came
 
     MapPos mapPos = camera->absoluteMapPos(screenPos).clamped(m_map->pixelSize());
 
-    bool movedSomeone = false;
+    std::vector<Unit::Ptr> moving;
     for (const Unit::Ptr &unit : m_selectedUnits) {
         if (unit->playerId() != humanPlayer->playerId) {
             continue;
         }
 
         unit->actions.clearActionQueue();
-        moveUnitTo(unit, mapPos);
-        movedSomeone = true;
+        moving.push_back(unit);
 
         AudioPlayer::instance().playSound(unit->data()->Action.MoveSound, humanPlayer->civilization.id());
     }
+    moveUnitsTo(moving, mapPos);
+    const bool movedSomeone = !moving.empty();
 
     if (movedSomeone) {
         m_moveTargetMarker->moveTo(mapPos);
@@ -1009,6 +1015,117 @@ void UnitManager::onCursorPositionChanged(const ScreenPos &pos, const CameraPtr 
 void UnitManager::moveUnitTo(const Unit::Ptr &unit, const MapPos &targetPos)
 {
     unit->actions.setCurrentAction(ActionMove::moveUnitTo(unit, targetPos));
+}
+
+void UnitManager::moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos)
+{
+    std::vector<Unit::Ptr> walkers;
+    for (const Unit::Ptr &unit : units) {
+        if (unit && unit->data() && unit->data()->Speed > 0.f) {
+            walkers.push_back(unit);
+        }
+    }
+    if (walkers.size() < GroupMoveMinimum || !m_map) {
+        for (const Unit::Ptr &unit : units) {
+            moveUnitTo(unit, targetPos);
+        }
+        return;
+    }
+
+    // The same however they were picked
+    std::sort(walkers.begin(), walkers.end(), [](const Unit::Ptr &a, const Unit::Ptr &b) { return a->id < b->id; });
+
+    const auto radiusOf = [](const Unit &unit) {
+        return std::max(unit.data()->Size.x, unit.data()->Size.y) * Constants::TILE_SIZE_F;
+    };
+
+    // Spots around the target, for all who walk on the same ground (as far
+    // apart as the biggest of them needs)
+    std::vector<MapPos> destinations(walkers.size(), targetPos);
+    std::map<int, float> areaRadius;
+    std::map<int, std::vector<size_t>> byGround;
+    for (size_t i = 0; i < walkers.size(); i++) {
+        byGround[walkers[i]->data()->TerrainRestriction].push_back(i);
+    }
+    for (const std::pair<const int, std::vector<size_t>> &ground : byGround) {
+        size_t biggest = ground.second[0];
+        for (const size_t i : ground.second) {
+            if (radiusOf(*walkers[i]) > radiusOf(*walkers[biggest])) {
+                biggest = i;
+            }
+        }
+        const pathfinding::SearchRules rules = ActionMove::searchRulesFor(*walkers[biggest], *m_map);
+        const float spacing = 2.f * radiusOf(*walkers[biggest]) + 4.f;
+        const std::vector<MapPos> spots = pathfinding::formationSpots(rules, targetPos, ground.second.size(), spacing);
+
+        std::vector<MapPos> positions;
+        for (const size_t i : ground.second) {
+            positions.push_back(walkers[i]->position());
+        }
+        const std::vector<int> assigned = pathfinding::assignSpots(positions, spots);
+        float radius = spacing;
+        for (size_t k = 0; k < ground.second.size(); k++) {
+            if (assigned[k] < 0) {
+                continue;
+            }
+            MapPos spot = spots[assigned[k]];
+            spot.z = m_map->elevationAt(spot);
+            destinations[ground.second[k]] = spot;
+            radius = std::max(radius, spot.distance(targetPos) + spacing / 2.f);
+        }
+        areaRadius[ground.first] = radius;
+    }
+
+    // One field for each kind of walker there are enough of
+    std::map<std::tuple<int, int, int>, std::vector<size_t>> byWalker;
+    for (size_t i = 0; i < walkers.size(); i++) {
+        const genie::Unit *data = walkers[i]->data();
+        const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
+        byWalker[std::make_tuple(int(data->TerrainRestriction), clearance, walkers[i]->playerId())].push_back(i);
+    }
+    std::vector<pathfinding::PathTicket> fields(walkers.size());
+    for (const std::pair<const std::tuple<int, int, int>, std::vector<size_t>> &kind : byWalker) {
+        if (kind.second.size() < GroupMoveMinimum) {
+            continue;
+        }
+
+        pathfinding::FlowFieldRequest request;
+        request.goal = targetPos;
+        request.goalRadius = areaRadius[std::get<0>(kind.first)];
+
+        // Around all of them and the target, with room to go around things
+        const int areaCells = int(request.goalRadius / pathfinding::CellSize) + 1;
+        request.x0 = pathfinding::ObstacleCells::cellOf(targetPos.x) - areaCells;
+        request.y0 = pathfinding::ObstacleCells::cellOf(targetPos.y) - areaCells;
+        request.x1 = pathfinding::ObstacleCells::cellOf(targetPos.x) + areaCells;
+        request.y1 = pathfinding::ObstacleCells::cellOf(targetPos.y) + areaCells;
+        for (const size_t i : kind.second) {
+            const int x = pathfinding::ObstacleCells::cellOf(walkers[i]->position().x);
+            const int y = pathfinding::ObstacleCells::cellOf(walkers[i]->position().y);
+            request.x0 = std::min(request.x0, x);
+            request.y0 = std::min(request.y0, y);
+            request.x1 = std::max(request.x1, x);
+            request.y1 = std::max(request.y1, y);
+        }
+        const int margin = pathfinding::HierarchicalGraph::ClusterCells;
+        request.x0 -= margin;
+        request.y0 -= margin;
+        request.x1 += margin;
+        request.y1 += margin;
+
+        const pathfinding::PathTicket ticket = pathfinding::PathfindingService::Inst().requestField(ActionMove::searchRulesFor(*walkers[kind.second[0]], *m_map), request);
+        for (const size_t i : kind.second) {
+            fields[i] = ticket;
+        }
+    }
+
+    for (size_t i = 0; i < walkers.size(); i++) {
+        const std::shared_ptr<ActionMove> action = ActionMove::moveUnitTo(walkers[i], destinations[i]);
+        if (action && fields[i]) {
+            action->followField(fields[i]);
+        }
+        walkers[i]->actions.setCurrentAction(action);
+    }
 }
 
 void UnitManager::selectAttackTarget()

@@ -58,7 +58,7 @@ IAction::UpdateResult ActionFly::update(Time time)
         }
     }
 
-    const float movement = elapsed * unit->data()->Speed * 0.15;
+    const float movement = elapsed * unit->data()->Speed * Constants::SPEED_TO_MAP_UNITS_PER_MS;
 
 
     // Need to convert to screen, because I'm dumb and the angles are screen relative

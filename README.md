@@ -42,8 +42,14 @@ people and bots can play in the same match.
 - `src/actions/ActionConvert.*`: unit conversion by monks.
 - `src/tools/mapgen/`: generates a map and saves a preview image, without
   starting the game.
+- `src/mechanics/pathfinding/`: pathfinding. A grid of 16 px cells with
+  the distance to the nearest obstacle, A* over it, a hierarchical graph
+  (HPA*) for when A* gives up, flow fields for groups of 8 or more units, and
+  the threads that search. A path is taken a fixed number of updates after
+  it is asked for, so a match plays out the same on any computer.
 - `src/test/net-test.cpp`: tests for the protocol, team vision, command
   validation, conversion and the victory condition.
+- `src/test/path-test.cpp`: tests and timings for the pathfinding.
 - `tools/netclient/`: client libraries in Python and C#, example bots and a
   demo script.
 
@@ -90,6 +96,7 @@ This produces, in `build/`:
 | `freeaoe` | The game: normal mode, server (`--server`) or client (`--connect`). |
 | `mapgen` | Generates a map and saves an image of it. |
 | `net-test` | Tests for the network code (only with `-DBUILD_TESTS=ON`). |
+| `path-test` | Tests for the pathfinding, needs the game data (only with `-DBUILD_TESTS=ON`). |
 
 Running
 -------
@@ -112,6 +119,9 @@ it, opens a dialog for you to pick the folder.
 ./build/freeaoe --game-sample=arabia            # generated map
 ./build/freeaoe --scenario-file=file.scx        # a scenario
 ```
+
+In a local game, Tab switches which player you control (the fog, the
+resources and the action panel follow), so you can give orders to both sides.
 
 ### Network match
 
@@ -151,6 +161,7 @@ Useful server options:
 | `--allow-observers` | Accept `--watch` clients. |
 | `--log-dir=DIR` | Where to write the match log (default `logs/`). |
 | `--fast-test` | Testing only: lots of resources, instant buildings, 5 second ages. |
+| `--path-threads=N` | Threads that search for paths, 0 searches on the main thread (default 2). |
 
 `./build/freeaoe --help` lists every option.
 
@@ -169,6 +180,7 @@ player, and shows the match log in the terminal. Needs Python 3 and the
 ```sh
 ./build/net-test                  # protocol only, no game data
 ./build/net-test /path/to/aoc     # everything, including the tests that use the game
+./build/path-test /path/to/aoc    # pathfinding
 ```
 
 Writing a bot

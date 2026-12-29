@@ -121,7 +121,36 @@ inline bool GraphicRender::isValid() const noexcept
 
 void GraphicRender::render(IRenderTarget &renderTarget, const ScreenPos screenPos, const RenderType renderpass) noexcept
 {
-    if (m_frameChanged && m_playSounds) {
+    draw(renderTarget, screenPos, renderpass, nullptr);
+}
+
+std::vector<ScreenPos> GraphicRender::partOffsets() const noexcept
+{
+    std::vector<ScreenPos> offsets;
+    if (m_sprite && m_sprite->isValid()) {
+        offsets.push_back(ScreenPos(0, 0));
+    }
+    for (const GraphicDelta &delta : m_deltas) {
+        if (!delta.validForAngle(m_angle)) {
+            continue;
+        }
+        if (std::find(offsets.begin(), offsets.end(), delta.offset) == offsets.end()) {
+            offsets.push_back(delta.offset);
+        }
+    }
+    return offsets;
+}
+
+void GraphicRender::renderPart(IRenderTarget &renderTarget, const ScreenPos screenPos, const RenderType renderpass, const ScreenPos &partOffset) noexcept
+{
+    draw(renderTarget, screenPos, renderpass, &partOffset);
+}
+
+void GraphicRender::draw(IRenderTarget &renderTarget, const ScreenPos screenPos, const RenderType renderpass, const ScreenPos *onlyPart) noexcept
+{
+    const bool ownPart = !onlyPart || *onlyPart == ScreenPos(0, 0);
+
+    if (ownPart && m_frameChanged && m_playSounds) {
         m_frameChanged = false;
 
         const ScreenPos screenCenter = ScreenPos(renderTarget.getSize().width/2., renderTarget.getSize().height/2.);
@@ -135,11 +164,14 @@ void GraphicRender::render(IRenderTarget &renderTarget, const ScreenPos screenPo
         if (!delta.validForAngle(m_angle)) {
             continue;
         }
+        if (onlyPart && !(delta.offset == *onlyPart)) {
+            continue;
+        }
 
         delta.graphic->render(renderTarget, screenPos + delta.offset, renderpass);
     }
 
-    if (m_sprite && m_sprite->isValid()) {
+    if (ownPart && m_sprite && m_sprite->isValid()) {
         sf::Sprite sprite;
         sf::BlendMode blendMode;
 
@@ -182,7 +214,7 @@ void GraphicRender::render(IRenderTarget &renderTarget, const ScreenPos screenPo
     }
 
 
-    if (m_damageOverlay) {
+    if (ownPart && m_damageOverlay) {
         m_damageOverlay->render(renderTarget, screenPos, renderpass);
     }
 }
@@ -273,6 +305,7 @@ bool GraphicRender::setSprite(const SpritePtr &sprite) noexcept
             continue;
         }
         delta.angleToDrawOn = deltaData.DisplayAngle;
+        delta.graphicId = deltaData.GraphicID;
 
         delta.offset = ScreenPos(deltaData.OffsetX, deltaData.OffsetY);
 
@@ -282,6 +315,37 @@ bool GraphicRender::setSprite(const SpritePtr &sprite) noexcept
 //        std::reverse(m_deltas.begin(), m_deltas.end());
 //    }
     return true;
+}
+
+bool GraphicRender::replaceDeltaGraphics(const std::vector<std::pair<int, int>> &replacements) noexcept
+{
+    bool changed = false;
+    for (GraphicDelta &delta : m_deltas) {
+        for (const std::pair<int, int> &replacement : replacements) {
+            if (delta.graphicId != replacement.first || replacement.second < 0) {
+                continue;
+            }
+            const SpritePtr sprite = AssetManager::Inst()->getGraphic(replacement.second);
+            if (!sprite || !sprite->isValid()) {
+                break;
+            }
+            delta.graphic->m_sprite = sprite;
+            delta.graphic->m_currentFrame = 0;
+            delta.graphic->m_frameChanged = true;
+            delta.graphicId = replacement.second;
+            changed = true;
+            break;
+        }
+    }
+    m_frameChanged = m_frameChanged || changed;
+    return changed;
+}
+
+bool GraphicRender::hasDeltaGraphic(const int graphicId) const noexcept
+{
+    return std::any_of(m_deltas.begin(), m_deltas.end(), [graphicId](const GraphicDelta &delta) {
+        return delta.graphicId == graphicId;
+    });
 }
 
 int GraphicRender::spriteId() const noexcept
