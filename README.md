@@ -1,80 +1,79 @@
-freeaoe — partidas em rede para bots e IAs
+freeaoe — network matches for bots and AIs
 ==========================================
+
+**English** | [Português](README.pt-BR.md)
 
 [![screenshot](/doc/screenshot-small.png)](/doc/screenshot.png)
 
-Este repositório é um fork do [freeaoe](https://github.com/sandsmark/freeaoe),
-um motor livre que roda Age of Empires II a partir dos arquivos de dados
-originais. O fork acrescenta um **servidor de partidas em rede (UDP)** feito
-para que programas — bots, agentes de IA, scripts de teste — joguem partidas
-completas uns contra os outros, ou contra pessoas, sem tocar na interface
-gráfica.
+This repository is a fork of [freeaoe](https://github.com/sandsmark/freeaoe),
+a free engine that runs Age of Empires II from the original data files. The
+fork adds a **network match server (UDP)** built so that programs — bots, AI
+agents, test scripts — can play full matches against each other, or against
+people, without touching the graphical interface.
 
-Propósito
----------
+Purpose
+-------
 
-Ter uma arena reproduzível para escrever e comparar IAs de estratégia em tempo
-real:
+A reproducible arena for writing and comparing real-time strategy AIs:
 
-- **Servidor autoritativo.** Só o servidor simula o jogo. Cada cliente manda
-  comandos ("mova estas unidades", "construa uma casa aqui", "treine um
-  aldeão") e recebe snapshots com o que o seu jogador pode ver.
-- **Sem trapaça de visão.** O servidor nunca envia o que está sob o fog of
-  war; a visão é compartilhada só dentro do time.
-- **Partidas NxN**, de 1x1 a 4x4, em mapas gerados (`arabia`, `arena`) com
-  semente fixa, ou num mapa pequeno de duelo (`duel`).
-- **Qualquer linguagem.** O protocolo é documentado byte a byte em
-  [doc/net-api.md](doc/net-api.md); basta mandar datagramas UDP. Há
-  bibliotecas prontas em Python e C#.
-- **Observadores e logs.** Uma janela pode assistir à partida pelos olhos de
-  um jogador, e o servidor grava um log de cada partida para análise depois.
+- **Authoritative server.** Only the server simulates the game. Each client
+  sends commands ("move these units", "build a house here", "train a
+  villager") and receives snapshots of what its player can see.
+- **No vision cheating.** The server never sends what is under the fog of
+  war; vision is shared only within a team.
+- **NxN matches**, from 1v1 to 4v4, on generated maps (`arabia`, `arena`)
+  with a fixed seed, or on a small duel map (`duel`).
+- **Any language.** The protocol is documented byte by byte in
+  [doc/net-api.md](doc/net-api.md) (in Portuguese); all you need is to send UDP
+  datagrams. Ready-made libraries exist for Python and C#.
+- **Observers and logs.** A window can watch the match through a player's
+  eyes, and the server writes a log of every match for later analysis.
 
-A janela normal do freeaoe também é só mais um cliente do mesmo protocolo,
-então pessoas e bots podem jogar na mesma partida.
+The regular freeaoe window is just another client of the same protocol, so
+people and bots can play in the same match.
 
-### O que mudou em relação ao freeaoe original
+### What changed compared to the original freeaoe
 
-- `src/net/`: servidor e cliente UDP, protocolo, canal confiável, montagem de
-  snapshots por visão de time, execução e validação de comandos, log da
-  partida. Substitui o antigo código de cliente/servidor local, que não era
-  usado.
-- `src/debug/GeneratedMapGame.*` e `DuelGameSample.*`: mapas gerados para as
-  partidas em rede.
-- `src/actions/ActionConvert.*`: conversão de unidades por monges.
-- `src/tools/mapgen/`: gera um mapa e salva uma imagem de prévia, sem abrir o
-  jogo.
-- `src/test/net-test.cpp`: testes do protocolo, da visão por time, da
-  validação de comandos, da conversão e da condição de vitória.
-- `tools/netclient/`: bibliotecas cliente em Python e C#, bots de exemplo e um
-  script de demonstração.
+- `src/net/`: UDP server and client, protocol, reliable channel, snapshots
+  built from each team's vision, command validation and execution, match log.
+  Replaces the old local client/server code, which was not used.
+- `src/debug/GeneratedMapGame.*` and `DuelGameSample.*`: generated maps for
+  network matches.
+- `src/actions/ActionConvert.*`: unit conversion by monks.
+- `src/tools/mapgen/`: generates a map and saves a preview image, without
+  starting the game.
+- `src/test/net-test.cpp`: tests for the protocol, team vision, command
+  validation, conversion and the victory condition.
+- `tools/netclient/`: client libraries in Python and C#, example bots and a
+  demo script.
 
-Dados do jogo (não incluídos)
------------------------------
+Game data (not included)
+------------------------
 
-**Este repositório não contém nenhum arquivo do jogo original** — gráficos,
-sons, textos ou dados. Você precisa ter os seus. Servem os arquivos de uma
-instalação de Age of Empires II: The Conquerors, ou os da versão de
-demonstração (trial), que está disponível no
+**This repository contains no files from the original game** — no graphics,
+sounds, text or data. You need your own. The files from an installation of
+Age of Empires II: The Conquerors work, as do those from the trial (demo)
+version, which is available on
 [Archive.org](https://archive.org/details/AgeOfEmpiresIiTheConquerorsDemo).
 
-Guarde os dados fora do repositório, ou numa pasta `gamedata/` ou `data/` na
-raiz, que o `.gitignore` já ignora.
+Keep the data outside the repository, or in a `gamedata/` or `data/` folder at
+the root, which `.gitignore` already ignores.
 
-Dependências
+Dependencies
 ------------
 
-- Compilador C++ moderno (GCC ou Clang)
+- A modern C++ compiler (GCC or Clang)
 - CMake
-- [SFML](https://www.sfml-dev.org/) 2.x, com os módulos `system`, `window`,
-  `graphics` e `network` (testado com a 2.6)
-- Para os bots de exemplo: Python 3 (só a biblioteca padrão) e/ou o
+- [SFML](https://www.sfml-dev.org/) 2.x, with the `system`, `window`,
+  `graphics` and `network` modules (tested with 2.6)
+- For the example bots: Python 3 (standard library only) and/or the
   [.NET 10 SDK](https://dotnet.microsoft.com/)
 
-No Fedora: `sudo dnf install gcc-c++ cmake SFML-devel`.
-No Debian/Ubuntu: `sudo apt install g++ cmake libsfml-dev`.
+On Fedora: `sudo dnf install gcc-c++ cmake SFML-devel`.
+On Debian/Ubuntu: `sudo apt install g++ cmake libsfml-dev`.
 
-Compilando
-----------
+Building
+--------
 
 ```sh
 git clone --recurse-submodules https://github.com/lucassklp/freeaoe.git
@@ -84,120 +83,120 @@ cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
 make -j$(nproc)
 ```
 
-Isso gera, em `build/`:
+This produces, in `build/`:
 
-| Executável | O que é |
+| Executable | What it is |
 |---|---|
-| `freeaoe` | O jogo: modo normal, servidor (`--server`) ou cliente (`--connect`). |
-| `mapgen` | Gera um mapa e salva uma imagem dele. |
-| `net-test` | Testes da parte de rede (só com `-DBUILD_TESTS=ON`). |
+| `freeaoe` | The game: normal mode, server (`--server`) or client (`--connect`). |
+| `mapgen` | Generates a map and saves an image of it. |
+| `net-test` | Tests for the network code (only with `-DBUILD_TESTS=ON`). |
 
-Rodando
+Running
 -------
 
-Na primeira execução, diga onde estão os dados do jogo. O caminho fica salvo
-na configuração e não precisa ser repetido:
+On the first run, tell it where the game data is. The path is saved in the
+configuration, so you don't need to repeat it:
 
 ```sh
-./build/freeaoe --game-path=/caminho/para/aoc
+./build/freeaoe --game-path=/path/to/aoc
 ```
 
-Sem `--game-path`, o freeaoe procura a instalação no registro do Windows (ou
-do Wine, no Linux, respeitando `WINEPREFIX`) e, se não achar, abre uma janela
-para você escolher a pasta.
+Without `--game-path`, freeaoe looks up the installation in the Windows
+registry (or Wine's, on Linux, respecting `WINEPREFIX`) and, if it can't find
+it, opens a dialog for you to pick the folder.
 
-### Jogar sozinho
+### Single player
 
 ```sh
-./build/freeaoe --single-player                 # mapa simples de teste
-./build/freeaoe --game-sample=arabia            # mapa gerado
-./build/freeaoe --scenario-file=arquivo.scx     # um cenário
+./build/freeaoe --single-player                 # simple test map
+./build/freeaoe --game-sample=arabia            # generated map
+./build/freeaoe --scenario-file=file.scx        # a scenario
 ```
 
-### Partida em rede
+### Network match
 
-1. Suba o servidor. A janela dele é a de espectador (F1 a F8: a visão de cada
-   jogador; F9/F10: a de cada time; F11: tudo, sem fog):
+1. Start the server. Its window is the spectator view (F1 to F8: each
+   player's view; F9/F10: each team's view; F11: everything, no fog):
 
    ```sh
    ./build/freeaoe --server --team-size=1 --game-sample=arabia --port=27015
    ```
 
-   A partida começa quando os 2N lugares (`--team-size=N`) estão ocupados.
+   The match starts when all 2N slots (`--team-size=N`) are taken.
 
-2. Conecte os jogadores — pessoas, pela janela do freeaoe:
+2. Connect the players — people, through the freeaoe window:
 
    ```sh
    ./build/freeaoe --connect=127.0.0.1:27015 --player-name=Ana --team=1
    ```
 
-   ou bots, pelas bibliotecas de `tools/netclient/`:
+   or bots, through the libraries in `tools/netclient/`:
 
    ```sh
    python3 tools/netclient/python/basic_controls.py --port 27015 --name Bot --team 2
    dotnet run --project tools/netclient/csharp/BasicControls -- --port 27015 --name Bot --team 2
    ```
 
-3. Para assistir pelos olhos de um jogador, suba o servidor com
-   `--allow-observers` e conecte uma janela com `--watch=<id do jogador>`.
+3. To watch through a player's eyes, start the server with
+   `--allow-observers` and connect a window with `--watch=<player id>`.
 
-Opções úteis do servidor:
+Useful server options:
 
-| Opção | O que faz |
+| Option | What it does |
 |---|---|
-| `--team-size=N` | Jogadores por time, de 1 a 4 (padrão 1). |
-| `--game-sample=arabia\|arena\|duel` | Mapa da partida. |
-| `--map-seed=N` | Semente do mapa gerado, para repetir a mesma partida. |
-| `--map-size=N` | Tamanho do mapa em tiles (padrão 168). |
-| `--allow-observers` | Aceita clientes `--watch`. |
-| `--log-dir=DIR` | Onde gravar o log da partida (padrão `logs/`). |
-| `--fast-test` | Só para testes: muitos recursos, construção instantânea, eras de 5 s. |
+| `--team-size=N` | Players per team, 1 to 4 (default 1). |
+| `--game-sample=arabia\|arena\|duel` | The match's map. |
+| `--map-seed=N` | Seed of the generated map, to replay the same match. |
+| `--map-size=N` | Map size in tiles (default 168). |
+| `--allow-observers` | Accept `--watch` clients. |
+| `--log-dir=DIR` | Where to write the match log (default `logs/`). |
+| `--fast-test` | Testing only: lots of resources, instant buildings, 5 second ages. |
 
-`./build/freeaoe --help` lista todas as opções.
+`./build/freeaoe --help` lists every option.
 
-### Demonstração: bot C# contra bot Python
+### Demo: C# bot vs. Python bot
 
 ```sh
 tools/netclient/run_demo.sh --game-sample=arabia
 ```
 
-Sobe um servidor 1x1, os dois bots de exemplo e uma janela de observador para
-cada jogador, e mostra o log da partida no terminal. Precisa do Python 3 e do
-.NET 10 SDK. `Ctrl+C` para tudo.
+Starts a 1v1 server, the two example bots and an observer window for each
+player, and shows the match log in the terminal. Needs Python 3 and the
+.NET 10 SDK. `Ctrl+C` stops everything.
 
-### Testes
+### Tests
 
 ```sh
-./build/net-test                    # protocolo, sem dados do jogo
-./build/net-test /caminho/para/aoc  # tudo, incluindo os testes com o jogo
+./build/net-test                  # protocol only, no game data
+./build/net-test /path/to/aoc     # everything, including the tests that use the game
 ```
 
-Escrevendo um bot
------------------
+Writing a bot
+-------------
 
 - **Python:** [tools/netclient/python/aoe_client.py](tools/netclient/python/aoe_client.py),
-  com o exemplo [basic_controls.py](tools/netclient/python/basic_controls.py).
-- **C#:** a biblioteca em [tools/netclient/csharp/](tools/netclient/csharp/README.md),
-  que representa a partida como objetos (`villager.BuildAsync(...)`,
+  with the example [basic_controls.py](tools/netclient/python/basic_controls.py).
+- **C#:** the library in [tools/netclient/csharp/](tools/netclient/csharp/README.md),
+  which models the match as objects (`villager.BuildAsync(...)`,
   `townCenter.TrainVillagersAsync()`, `monk.ConvertAsync(...)`).
-- **Outra linguagem:** o protocolo completo, com um cliente mínimo só com
-  socket UDP, está em [doc/net-api.md](doc/net-api.md).
+- **Another language:** the full protocol, with a minimal client that uses
+  only a UDP socket, is in [doc/net-api.md](doc/net-api.md).
 
-Aviso legal
------------
+Legal
+-----
 
-Este projeto não tem nenhuma relação com a Microsoft nem com os donos das
-marcas que aparecem aqui; os nomes são citados só para indicar o propósito do
-projeto. Nenhuma obra protegida por direitos autorais, nem derivada delas, é
-distribuída aqui, exceto obras com licença livre que permite a distribuição.
-Veja a nota legal completa do autor original no
-[README do freeaoe](https://github.com/sandsmark/freeaoe#legal).
+This project is in no way affiliated with Microsoft or with the owners of any
+trademarks that appear here; the names are mentioned only to indicate the
+project's purpose. No copyrighted works, nor works derived from them, are
+distributed here, except works with a free license that permits
+distribution. See the original author's full legal note in the
+[freeaoe README](https://github.com/sandsmark/freeaoe#legal).
 
-O código é distribuído sob a GPL, versão 3 — veja [COPYING](COPYING).
+The code is distributed under the GPL, version 3 — see [COPYING](COPYING).
 
-Créditos
---------
+Credits
+-------
 
-O motor é o [freeaoe](https://github.com/sandsmark/freeaoe), de Martin
-Sandsmark e colaboradores. Ele usa a [genieutils](https://github.com/sandsmark/genieutils)
-para ler os arquivos de dados do jogo diretamente, sem conversão.
+The engine is [freeaoe](https://github.com/sandsmark/freeaoe), by Martin
+Sandsmark and contributors. It uses [genieutils](https://github.com/sandsmark/genieutils)
+to read the game's data files directly, without conversion.
