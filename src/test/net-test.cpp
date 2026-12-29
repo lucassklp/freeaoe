@@ -1,0 +1,565 @@
+// Tests for the network game: protocol, reliable channel, and (with the game
+// data) team vision, command checks, conversion and the team win.
+//
+//   net-test                 protocol tests only
+//   net-test <game path>     everything
+
+#include "actions/ActionConvert.h"
+#include "core/Constants.h"
+#include "core/Logger.h"
+#include "debug/GeneratedMapGame.h"
+#include "global/Config.h"
+#include "mechanics/GameState.h"
+#include "mechanics/Map.h"
+#include "mechanics/Player.h"
+#include "mechanics/Unit.h"
+#include "mechanics/UnitFactory.h"
+#include "mechanics/UnitManager.h"
+#include "net/CommandExecutor.h"
+#include "net/NetChannel.h"
+#include "net/NetProtocol.h"
+#include "net/SnapshotBuilder.h"
+#include "resource/AssetManager.h"
+#include "resource/DataManager.h"
+#include "resource/LanguageManager.h"
+
+#include <genie/util/Logger.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <random>
+
+using namespace net;
+
+static int s_failures = 0;
+static int s_checks = 0;
+
+#define CHECK(condition) do { \
+    s_checks++; \
+    if (!(condition)) { \
+        s_failures++; \
+        std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << ": " << #condition << std::endl; \
+    } \
+} while (false)
+
+#define CHECK_CODE(result, expected) do { \
+    const CommandExecutor::Result r_ = (result); \
+    s_checks++; \
+    if (r_.code != (expected)) { \
+        s_failures++; \
+        std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << ": got " << resultCodeName(r_.code) << " (" << r_.detail << "), expected " << resultCodeName(expected) << std::endl; \
+    } \
+} while (false)
+
+template<typename Message>
+static Message roundTrip(const Message &in)
+{
+    ByteWriter writer;
+    in.write(writer);
+    Message out;
+    ByteReader reader(writer.data());
+    CHECK(out.read(reader));
+    CHECK(reader.remaining() == 0);
+    return out;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// Protocol, no game data needed
+
+static void testMessages()
+{
+    HelloMsg hello;
+    hello.name = "Ana \xc3\xa7"; // utf-8
+    hello.kind = ClientKind::Gui;
+    hello.team = 2;
+    const HelloMsg hello2 = roundTrip(hello);
+    CHECK(hello2.name == hello.name && hello2.kind == ClientKind::Gui && hello2.team == 2);
+
+    WelcomeMsg welcome;
+    welcome.playerId = 3; welcome.team = 2; welcome.color = 2; welcome.teamSize = 2;
+    welcome.token = 0xDEADBEEF; welcome.mapCols = 192; welcome.mapRows = 191; welcome.running = 1;
+    const WelcomeMsg welcome2 = roundTrip(welcome);
+    CHECK(welcome2.token == 0xDEADBEEF && welcome2.mapCols == 192 && welcome2.mapRows == 191 && welcome2.running == 1);
+
+    CommandMsg command;
+    command.commandId = 77; command.type = CommandType::Build; command.param = 2; command.typeId = 70;
+    command.count = 0; command.target = 0; command.x = 12.5f; command.y = -3.25f; command.units = { 5, 6, 700000 };
+    const CommandMsg command2 = roundTrip(command);
+    CHECK(command2.commandId == 77 && command2.type == CommandType::Build && command2.typeId == 70 && command2.param == 2);
+    CHECK(command2.x == 12.5f && command2.y == -3.25f && command2.units == command.units);
+
+    CommandResultMsg result;
+    result.commandId = 77; result.code = ResultCode::TargetNotVisible; result.createdId = 9; result.detail = "nope";
+    const CommandResultMsg result2 = roundTrip(result);
+    CHECK(result2.code == ResultCode::TargetNotVisible && result2.createdId == 9 && result2.detail == "nope");
+
+    TerrainMsg terrain;
+    terrain.tiles.push_back({ 1, 2, 3, -1 });
+    terrain.tiles.push_back({ 254, 254, 9, 4 });
+    const TerrainMsg terrain2 = roundTrip(terrain);
+    CHECK(terrain2.tiles.size() == 2 && terrain2.tiles[0].elevation == -1 && terrain2.tiles[1].x == 254);
+
+    SnapshotMsg snapshot;
+    snapshot.number = 5; snapshot.gameTime = 1234; snapshot.playerId = 1; snapshot.food = 200; snapshot.techs = { 1, 101 };
+    snapshot.players.push_back({ 1, 1, 1, 1 });
+    snapshot.visCols = 3; snapshot.visRows = 2; snapshot.visibility = { 0, 0, 1, 2, 2, 2 };
+    SnapshotUnit own;
+    own.id = 10; own.typeId = 83; own.owner = 1; own.flags = UnitFlags::Own; own.queueLength = 3; own.targetId = 44;
+    SnapshotUnit enemy;
+    enemy.id = 11; enemy.typeId = 74; enemy.owner = 2; enemy.flags = UnitFlags::Enemy; enemy.x = 1.5f;
+    snapshot.units = { own, enemy };
+    const SnapshotMsg snapshot2 = roundTrip(snapshot);
+    CHECK(snapshot2.units.size() == 2 && snapshot2.units[0].queueLength == 3 && snapshot2.units[0].targetId == 44);
+    CHECK(snapshot2.units[1].x == 1.5f && snapshot2.units[1].queueLength == 0);
+    CHECK(snapshot2.visibility == snapshot.visibility && snapshot2.techs == snapshot.techs);
+
+    // Header and rejection of garbage
+    Header header;
+    header.type = MsgType::Command; header.token = 42; header.seq = 7; header.ack = 3; header.ackBits = 5;
+    ByteWriter writer;
+    header.write(writer);
+    CHECK(writer.size() == HeaderSize);
+    ByteReader reader(writer.data());
+    const std::optional<Header> header2 = Header::read(reader);
+    CHECK(header2 && header2->token == 42 && header2->seq == 7 && header2->ackBits == 5);
+    std::vector<uint8_t> garbage = writer.data();
+    garbage[0] ^= 0xFF;
+    ByteReader garbageReader(garbage);
+    CHECK(!Header::read(garbageReader));
+
+    // A truncated message fails instead of reading past the end
+    ByteWriter commandWriter;
+    command.write(commandWriter);
+    std::vector<uint8_t> truncated = commandWriter.data();
+    truncated.resize(truncated.size() - 2);
+    CommandMsg broken;
+    ByteReader truncatedReader(truncated);
+    CHECK(!broken.read(truncatedReader));
+
+    CHECK(teamOfPlayer(0, 2) == 0 && teamOfPlayer(1, 2) == 1 && teamOfPlayer(2, 2) == 1 && teamOfPlayer(3, 2) == 2 && teamOfPlayer(5, 2) == 0);
+}
+
+static void testRle()
+{
+    std::vector<uint8_t> tiles(255 * 255, 0);
+    for (size_t i = 1000; i < 70000 && i < tiles.size(); i++) {
+        tiles[i] = (i / 300) % 3;
+    }
+    ByteWriter writer;
+    writeVisibilityRle(writer, tiles);
+    CHECK(writer.size() < tiles.size() / 10);
+    ByteReader reader(writer.data());
+    std::vector<uint8_t> back;
+    CHECK(readVisibilityRle(reader, tiles.size(), back));
+    CHECK(back == tiles);
+
+    // Runs longer than a u16
+    std::vector<uint8_t> flat(200000, 2);
+    ByteWriter flatWriter;
+    writeVisibilityRle(flatWriter, flat);
+    ByteReader flatReader(flatWriter.data());
+    CHECK(readVisibilityRle(flatReader, flat.size(), back) && back == flat);
+}
+
+static void testFragments()
+{
+    std::mt19937 random(3);
+    std::vector<uint8_t> payload(10000);
+    for (uint8_t &byte : payload) {
+        byte = uint8_t(random());
+    }
+
+    std::vector<Fragment> fragments = splitIntoFragments(1, payload);
+    CHECK(fragments.size() > 1);
+    for (const Fragment &fragment : fragments) {
+        ByteWriter writer;
+        fragment.write(writer);
+        CHECK(writer.size() + HeaderSize <= MaxDatagramSize);
+    }
+
+    // Out of order
+    std::shuffle(fragments.begin(), fragments.end(), random);
+    FragmentAssembler assembler;
+    std::optional<std::vector<uint8_t>> complete;
+    for (const Fragment &fragment : fragments) {
+        CHECK(!complete);
+        complete = assembler.add(fragment);
+    }
+    CHECK(complete && *complete == payload);
+
+    // One lost: never completes, and the next snapshot replaces it
+    std::vector<Fragment> lossy = splitIntoFragments(2, payload);
+    lossy.erase(lossy.begin() + 1);
+    complete.reset();
+    for (const Fragment &fragment : lossy) {
+        complete = assembler.add(fragment);
+    }
+    CHECK(!complete);
+    std::vector<uint8_t> small = { 1, 2, 3 };
+    complete = assembler.add(splitIntoFragments(3, small)[0]);
+    CHECK(complete && *complete == small);
+
+    // An older one arriving late is dropped
+    CHECK(!assembler.add(splitIntoFragments(2, small)[0]));
+}
+
+static void testChannel()
+{
+    // Two ends over a link that loses, duplicates and reorders datagrams
+    std::mt19937 random(7);
+    ReliableChannel a, b;
+    std::vector<std::vector<uint8_t>> aToB, bToA;
+
+    const int count = 300;
+    for (int i = 0; i < count; i++) {
+        ByteWriter writer;
+        writer.u32(uint32_t(i));
+        a.queue(MsgType::Command, writer.take());
+    }
+
+    std::vector<int> received;
+    auto deliver = [&](ReliableChannel &to, std::vector<std::vector<uint8_t>> &queue, std::vector<int> *out) {
+        std::shuffle(queue.begin(), queue.end(), random);
+        for (const std::vector<uint8_t> &datagram : queue) {
+            if (random() % 100 < 30) {
+                continue; // lost
+            }
+            for (int copies = random() % 100 < 10 ? 2 : 1; copies > 0; copies--) {
+                ByteReader reader(datagram);
+                const std::optional<Header> header = Header::read(reader);
+                CHECK(header.has_value());
+                to.onReceivedHeader(*header);
+                if (header->seq) {
+                    to.onReliable(header->seq, header->type, reader.rest());
+                }
+            }
+        }
+        queue.clear();
+        ReliableChannel::Message message;
+        while (to.popDelivered(message)) {
+            ByteReader reader(message.payload);
+            if (out) {
+                out->push_back(int(reader.u32()));
+            }
+        }
+    };
+
+    uint64_t now = 0;
+    for (int round = 0; round < 400 && (a.pendingCount() > 0 || int(received.size()) < count); round++) {
+        now += 50;
+        for (std::vector<uint8_t> &datagram : a.collectOutgoing(1, now)) {
+            aToB.push_back(std::move(datagram));
+        }
+        deliver(b, aToB, &received);
+        if (b.needsAck()) {
+            bToA.push_back(b.buildUnreliable(MsgType::Ack, 1));
+        }
+        deliver(a, bToA, nullptr);
+    }
+
+    CHECK(int(received.size()) == count);
+    bool inOrder = true;
+    for (int i = 0; i < int(received.size()); i++) {
+        inOrder = inOrder && received[i] == i;
+    }
+    CHECK(inOrder);
+    CHECK(a.pendingCount() == 0);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// With game data
+
+namespace {
+enum : int {
+    Villager = 83,
+    Monk = 125,
+    Militia = 74,
+    TownCenter = 109,
+    Grass = 0,
+};
+
+struct World {
+    std::shared_ptr<GameState> state;
+    std::vector<Player::Ptr> players;
+    Unit::Ptr villager1, monk1, villager2, militia3, farVillager3, townCenter4;
+};
+
+Unit::Ptr spawn(GameState &state, const Player::Ptr &owner, const int type, const float x, const float y)
+{
+    Unit::Ptr unit = UnitFactory::Inst().createUnit(type, owner, *state.unitManager());
+    REQUIRE(unit, return nullptr);
+    MapPos position(x * Constants::TILE_SIZE, y * Constants::TILE_SIZE);
+    if (unit->isBuilding()) {
+        position = state.map()->snapPositionToGrid(position, Size(unit->data()->Size));
+    }
+    state.unitManager()->add(unit, position);
+    return unit;
+}
+
+/// 2x2 on an empty map: players 1 and 2 against 3 and 4
+World makeWorld()
+{
+    World world;
+    world.state = std::make_shared<GameState>(nullptr);
+    world.state->setWinRule(GameState::WinRule::Teams, 2);
+    world.state->setSetupOverride([&world](GameState &state) {
+        state.map()->setupEmpty(60, 60, Grass);
+
+        world.players.push_back(std::make_shared<Player>(UnitManager::GaiaID, 0, state.map()));
+        for (int i = 1; i <= 4; i++) {
+            world.players.push_back(std::make_shared<Player>(i, 1, state.map(), GameState::defaultStartingResources[GameType::Default]));
+        }
+        for (const Player::Ptr &player : world.players) {
+            for (const Player::Ptr &other : world.players) {
+                if (player != other && player->playerId && other->playerId) {
+                    player->setDiplomaticStance(uint8_t(other->playerId), teamOfPlayer(player->playerId, 2) == teamOfPlayer(other->playerId, 2) ? Player::Allied : Player::Enemy);
+                }
+            }
+        }
+        state.setPlayers(world.players, world.players[1]);
+
+        world.villager1 = spawn(state, world.players[1], Villager, 5, 5);
+        world.monk1 = spawn(state, world.players[1], Monk, 20, 20);
+        world.villager2 = spawn(state, world.players[2], Villager, 6, 6);
+        world.militia3 = spawn(state, world.players[3], Militia, 22, 20);
+        world.farVillager3 = spawn(state, world.players[3], Villager, 55, 55);
+        world.townCenter4 = spawn(state, world.players[4], TownCenter, 50, 10);
+    });
+    REQUIRE(world.state->init(), return world);
+    return world;
+}
+
+CommandMsg command(const CommandType type, const std::vector<Unit::Ptr> &units, const Unit::Ptr &target = nullptr)
+{
+    CommandMsg msg;
+    msg.type = type;
+    for (const Unit::Ptr &unit : units) {
+        msg.units.push_back(uint32_t(unit->id));
+    }
+    if (target) {
+        msg.target = uint32_t(target->id);
+    }
+    return msg;
+}
+
+const SnapshotUnit *findIn(const SnapshotMsg &snapshot, const Unit::Ptr &unit)
+{
+    for (const SnapshotUnit &u : snapshot.units) {
+        if (u.id == unit->id) {
+            return &u;
+        }
+    }
+    return nullptr;
+}
+}
+
+static void testGame()
+{
+    World world = makeWorld();
+    REQUIRE(world.state && world.villager1 && world.monk1 && world.militia3 && world.farVillager3, return);
+    GameState &state = *world.state;
+
+    TeamVision vision(state, 2);
+    CommandExecutor executor(state, vision);
+    SnapshotBuilder builder(state, vision);
+
+    // Team vision: player 1 sees what its ally sees, not what the enemy sees
+    CHECK(vision.tile(1, 6, 6) == TileVisibility::Visible);
+    CHECK(vision.tile(1, 55, 55) == TileVisibility::Unexplored);
+    CHECK(vision.tile(2, 55, 55) == TileVisibility::Visible);
+    CHECK(vision.seesUnit(1, world.militia3)); // next to our monk
+    CHECK(!vision.seesUnit(1, world.farVillager3));
+
+    // Commands: own units only
+    CommandMsg move = command(CommandType::Move, { world.villager2 });
+    move.x = 8; move.y = 8;
+    CHECK_CODE(executor.execute(1, move, 1000), ResultCode::NotOwner); // the ally's villager
+    move.units = { uint32_t(world.villager1->id) };
+    CHECK_CODE(executor.execute(1, move, 1000), ResultCode::Ok);
+    move.units = { 999999 };
+    CHECK_CODE(executor.execute(1, move, 1000), ResultCode::NotOwner); // unknown looks the same
+    move.units = { uint32_t(world.villager1->id) };
+    move.x = 1000;
+    CHECK_CODE(executor.execute(1, move, 1000), ResultCode::InvalidPosition);
+
+    // No poking into the fog
+    CHECK_CODE(executor.execute(1, command(CommandType::ActOn, { world.villager1 }, world.farVillager3), 1000), ResultCode::TargetNotVisible);
+    CHECK_CODE(executor.execute(1, command(CommandType::ActOn, { world.villager1 }, world.townCenter4), 1000), ResultCode::TargetNotVisible);
+
+    // No converting the ally
+    CHECK_CODE(executor.execute(1, command(CommandType::ActOn, { world.monk1 }, world.villager2), 1000), ResultCode::FriendlyTarget);
+
+    // Build: unexplored ground and unknown types are refused
+    CommandMsg build = command(CommandType::Build, { world.villager1 });
+    build.typeId = 70;
+    build.x = 40; build.y = 40;
+    CHECK_CODE(executor.execute(1, build, 1000), ResultCode::InvalidPosition);
+    build.typeId = 74; // militia is not a building
+    CHECK_CODE(executor.execute(1, build, 1000), ResultCode::InvalidType);
+    build.typeId = 70;
+    build.x = 8; build.y = 4;
+    const CommandExecutor::Result built = executor.execute(1, build, 1000);
+    if (built.code != ResultCode::Ok) { std::cerr << "build: " << resultCodeName(built.code) << " " << built.detail << std::endl; }
+    CHECK(built.code == ResultCode::Ok && built.createdId != 0);
+
+    // Snapshots
+    const SnapshotMsg snapshot1 = builder.build(1, vision.tiles(1));
+    const SnapshotUnit *ownVillager = findIn(snapshot1, world.villager1);
+    const SnapshotUnit *allyVillager = findIn(snapshot1, world.villager2);
+    CHECK(ownVillager && (ownVillager->flags & UnitFlags::Own));
+    CHECK(allyVillager && (allyVillager->flags & UnitFlags::Ally) && !(allyVillager->flags & UnitFlags::Own));
+    CHECK(findIn(snapshot1, world.militia3) && (findIn(snapshot1, world.militia3)->flags & UnitFlags::Enemy));
+    CHECK(!findIn(snapshot1, world.farVillager3));
+    CHECK(!findIn(snapshot1, world.townCenter4));
+    CHECK(snapshot1.food == world.players[1]->resourcesAvailable(genie::ResourceType::FoodStorage));
+
+    // Nothing of an enemy outside a visible tile, for anyone
+    for (int playerId = 1; playerId <= 4; playerId++) {
+        const int team = teamOfPlayer(playerId, 2);
+        const std::vector<uint8_t> tiles = vision.tiles(team);
+        const SnapshotMsg snapshot = builder.build(playerId, tiles);
+        for (const SnapshotUnit &u : snapshot.units) {
+            if (!(u.flags & (UnitFlags::Enemy | UnitFlags::Gaia))) {
+                continue;
+            }
+            bool anyVisible = false;
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dx = -2; dx <= 2; dx++) {
+                    const int x = int(u.x) + dx, y = int(u.y) + dy;
+                    if (x >= 0 && y >= 0 && x < snapshot.visCols && y < snapshot.visRows) {
+                        anyVisible = anyVisible || tiles[size_t(y) * snapshot.visCols + x] == uint8_t(TileVisibility::Visible);
+                    }
+                }
+            }
+            CHECK(anyVisible);
+        }
+    }
+
+    // Conversion: the militia goes to the monk's owner, its old owner loses command
+    int converted = 0;
+    ActionConvert::onConverted = [&](const Unit::Ptr &, const Unit::Ptr &unit, int from, int to) {
+        if (unit == world.militia3 && from == 3 && to == 1) {
+            converted++;
+        }
+    };
+    ActionConvert::setSeed(1);
+    world.militia3->stance = Unit::Stance::NoAttack;
+    CHECK_CODE(executor.execute(1, command(CommandType::ActOn, { world.monk1 }, world.militia3), 2000), ResultCode::Ok);
+    for (Time time = 2000; time < 16000 && world.militia3->playerId() != 1; time += 50) {
+        state.update(time);
+    }
+    CHECK(world.militia3->playerId() == 1);
+    CHECK(converted == 1);
+    CommandMsg moveMilitia = command(CommandType::Move, { world.militia3 });
+    moveMilitia.x = 25; moveMilitia.y = 25;
+    CHECK_CODE(executor.execute(3, moveMilitia, 16000), ResultCode::NotOwner);
+    CHECK_CODE(executor.execute(1, moveMilitia, 16000), ResultCode::Ok);
+    const SnapshotMsg snapshotAlly = builder.build(2, vision.tiles(1));
+    CHECK(findIn(snapshotAlly, world.militia3) && (findIn(snapshotAlly, world.militia3)->flags & UnitFlags::Ally));
+    // The monk rests before converting again
+    CHECK(ActionConvert::canConvert(world.monk1, world.farVillager3, 17000) == ActionConvert::Refusal::Resting);
+    ActionConvert::onConverted = nullptr;
+
+    // Team win: the match goes on while one player of a team is left
+    CHECK(state.winningTeam() == -1);
+    CHECK_CODE(executor.execute(3, command(CommandType::Resign, {}), 17000), ResultCode::Ok);
+    state.update(17100);
+    CHECK(state.winningTeam() == -1);
+    CHECK(executor.execute(4, command(CommandType::Move, { world.townCenter4 }), 17200).code != ResultCode::NotRunning);
+    world.players[4]->resign();
+    state.update(17300);
+    CHECK(state.winningTeam() == 1);
+    CHECK_CODE(executor.execute(3, moveMilitia, 17400), ResultCode::NotRunning);
+}
+
+static void testHalves()
+{
+    for (int teamSize = 1; teamSize <= 4; teamSize++) {
+        Config::Inst().setValue(Config::TeamSize, std::to_string(teamSize));
+        Config::Inst().setValue(Config::MapSeed, std::to_string(100 + teamSize));
+        Config::Inst().setValue(Config::Server, "1"); // no reveal
+
+        std::shared_ptr<Map> map = std::make_shared<Map>();
+        std::shared_ptr<UnitManager> unitManager = std::make_shared<UnitManager>();
+        unitManager->init();
+        unitManager->setMap(map);
+        GeneratedMapGame game(map, unitManager, GeneratedMapGame::Style::Arabia);
+        game.setupMap();
+        game.setupActors(GameState::defaultStartingResources[GameType::Default]);
+        std::vector<Player::Ptr> players = { game.getGaiaPlayer() };
+        for (const Player::Ptr &player : game.players()) {
+            players.push_back(player);
+        }
+        CHECK(int(players.size()) == teamSize * 2 + 1);
+        unitManager->setPlayers(players);
+        unitManager->setHumanPlayer(players[1]);
+        game.setupUnits();
+
+        std::vector<MapPos> townCenters(size_t(teamSize) * 2 + 1);
+        int found = 0;
+        for (const Unit::Ptr &unit : unitManager->units()) {
+            if (unit->data()->ID == TownCenter && unit->playerId() > 0) {
+                townCenters[size_t(unit->playerId())] = unit->position() / Constants::TILE_SIZE;
+                found++;
+            }
+        }
+        CHECK(found == teamSize * 2);
+
+        // Every base of team 1 on one side of the middle, every base of team 2 on the other
+        const float center = map->columnCount() / 2.f;
+        MapPos direction;
+        for (int id = 1; id <= teamSize; id++) {
+            direction += townCenters[size_t(id)] - MapPos(center, center);
+        }
+        for (int id = 1; id <= teamSize * 2; id++) {
+            const MapPos offset = townCenters[size_t(id)] - MapPos(center, center);
+            const float side = offset.x * direction.x + offset.y * direction.y;
+            CHECK(id <= teamSize ? side > 0 : side < 0);
+        }
+        std::cout << "  " << teamSize << "x" << teamSize << ": " << found << " town centers on a " << map->columnCount() << " map" << std::endl;
+    }
+}
+
+int main(int argc, char *argv[])
+{
+    genie::Logger::setLogLevel(genie::Logger::L_WARNING);
+    Config::Inst().testMode = true;
+
+    std::cout << "protocol" << std::endl;
+    testMessages();
+    testRle();
+    testFragments();
+    testChannel();
+
+    if (argc > 1) {
+        try {
+            if (!std::filesystem::exists(argv[1])) {
+                throw std::runtime_error("data path does not exist");
+            }
+            Config::Inst().setValue(Config::GamePath, argv[1]);
+            LanguageManager::Inst()->initialize();
+            if (!DataManager::Inst().initialize()) {
+                throw std::runtime_error("failed to load game data");
+            }
+            AssetManager::create(DataManager::Inst().isHd());
+            if (!AssetManager::Inst()->initialize(DataManager::Inst().gameVersion())) {
+                throw std::runtime_error("failed to load game assets");
+            }
+        } catch (const std::exception &e) {
+            std::cerr << "failed to load the game data: " << e.what() << std::endl;
+            return 1;
+        }
+
+        std::cout << "game" << std::endl;
+        testGame();
+        std::cout << "team halves" << std::endl;
+        testHalves();
+    } else {
+        std::cout << "(pass the game path to also run the game tests)" << std::endl;
+    }
+
+    std::cout << s_checks - s_failures << "/" << s_checks << " checks passed" << std::endl;
+    return s_failures ? 1 : 0;
+}

@@ -39,7 +39,14 @@ Missile::Missile(const genie::Unit &data, const Unit::Ptr &sourceUnit, const Map
     defaultGraphics = AssetManager::Inst()->getGraphic(data.StandingGraphic.first);
     m_renderer->setSprite(defaultGraphics);
 
-    setBlastType(Missile::BlastType(data.Combat.BlastAttackLevel), data.Combat.BlastWidth);
+    // The blast is set on the unit that fires (a mangonel has a radius of
+    // 1), its projectile only has a level and no radius
+    const genie::Unit &sourceData = *sourceUnit->data();
+    if (sourceData.Combat.BlastWidth > 0.f) {
+        setBlastType(Missile::BlastType(sourceData.Combat.BlastAttackLevel), sourceData.Combat.BlastWidth);
+    } else {
+        setBlastType(Missile::BlastType(data.Combat.BlastAttackLevel), data.Combat.BlastWidth);
+    }
 
     DBG << "Firing at" << target;
     DBG << "Target unit at" << targetUnit->position();
@@ -69,10 +76,10 @@ void Missile::setBlastType(const BlastType type, const float radius) noexcept
     m_blastType = type;
 
     switch(type) {
-    case DamageResources:
-    case DamageTrees:
     case DamageTargetOnly:
         break;
+    case DamageResources:
+    case DamageTrees:
     case DamageNearby:
         m_blastRadius = radius;
         break;
@@ -87,21 +94,20 @@ bool Missile::initialize()
 {
     m_startingElevation = position().z;
 
-    m_distanceLeft = position().distance(m_targetPosition);
+    // Horizontal distance, the height is handled by the arc
+    m_distanceLeft = std::hypot(m_targetPosition.x - position().x, m_targetPosition.y - position().y);
     const float heightDifference = (position().z - m_targetPosition.z);
-    const float flightTime = m_distanceLeft / m_data.Speed;
-    float timeToApex = flightTime / 2;
-
-    if (heightDifference > 0.f) {
-        timeToApex -= std::hypot(heightDifference/(m_data.Speed*2), heightDifference/(m_data.Speed*2));
-    }
 
     float arc = m_data.Missile.ProjectileArc;
     if (arc < 0) {
         arc = std::abs(arc);
     }
     m_zVelocity = m_data.Speed * arc;
-    m_zAcceleration = (m_zVelocity) / (m_data.Speed * timeToApex);
+
+    // Parabola that comes down exactly on the target: z(d) = z0 + v*d - a*d^2/2
+    // reaches the target height at d = distance
+    const float distance = std::max(m_distanceLeft, 1.f);
+    m_zAcceleration = 2.f * (m_zVelocity * distance + heightDifference) / (distance * distance);
 
     m_angle = position().angleTo(m_targetPosition);
     m_renderer->setAngle(position().toScreen().angleTo(m_targetPosition.toScreen()));
@@ -132,6 +138,9 @@ bool Missile::update(Time time) noexcept
     if (position().z <= map->elevationAt(position())) {
         DBG << "we hit the ground, we're at" << position().z << "ground at" << map->elevationAt(position());
         DBG << "Distance lefT:" << position().distance(m_targetPosition);
+        if (m_blastType != DamageTargetOnly) {
+            explode(map);
+        }
         die();
         return false;
     }
@@ -227,41 +236,13 @@ bool Missile::update(Time time) noexcept
 
         hitUnits.push_back(targetUnit);
     } else {
+        // Area damage happens once, where it lands
         setPosition(newPos);
-        Unit::Ptr sourceUnit = m_sourceUnit.lock();
-        for (int dx = tileX-1; dx<=tileX+1; dx++) {
-            for (int dy = tileY-1; dy<=tileY+1; dy++) {
-                const std::vector<std::weak_ptr<Entity>> &entities = map->entitiesAt(dx, dy);
-                if (entities.empty()) {
-                    continue;
-                }
-
-                for (const std::weak_ptr<Entity> &entity : entities) {
-                    Unit::Ptr otherUnit = Unit::fromEntity(entity);
-                    if (IS_UNLIKELY(!otherUnit)) {
-                        continue;
-                    }
-
-                    if (IS_UNLIKELY(otherUnit == sourceUnit)) {
-                        continue;
-                    }
-
-                    if (newPos.z > otherUnit->data()->Size.z) {
-                        continue;
-                    }
-
-                    const float xSize = (otherUnit->data()->Size.x + m_data.Size.x + m_blastRadius) * Constants::TILE_SIZE;
-                    const float ySize = (otherUnit->data()->Size.y + m_data.Size.y + m_blastRadius) * Constants::TILE_SIZE;
-                    const float xDistance = std::abs(otherUnit->position().x - newPos.x);
-                    const float yDistance = std::abs(otherUnit->position().y - newPos.y);
-
-                    if (IS_UNLIKELY(xDistance < xSize && yDistance < ySize)) {
-                        hitUnits.push_back(otherUnit);
-                        break;
-                    }
-                }
-            }
+        if (m_distanceLeft <= 0.f) {
+            explode(map);
+            die();
         }
+        return true;
     }
 
     if (hitUnits.empty()) {
@@ -333,6 +314,64 @@ Size Missile::clearanceSize() const noexcept
 Size Missile::tileSize() const
 {
     return Size(m_data.Size);
+}
+
+void Missile::explode(const std::shared_ptr<Map> &map)
+{
+    if (m_exploded || !map) {
+        return;
+    }
+    m_exploded = true;
+
+    const MapPos impact = position();
+    const float radius = std::max(m_blastRadius, 0.25f) * Constants::TILE_SIZE;
+    const int tileX = impact.x / Constants::TILE_SIZE;
+    const int tileY = impact.y / Constants::TILE_SIZE;
+    // Entities are only registered on their center tile, so look further for big ones
+    const int range = int(std::ceil(m_blastRadius)) + 3;
+
+    const Unit::Ptr sourceUnit = m_sourceUnit.lock();
+    const Player::Ptr player = m_player.lock();
+    const int ownerId = player ? player->playerId : -1;
+
+    std::vector<Unit::Ptr> hitUnits;
+    for (int dx = tileX - range; dx <= tileX + range; dx++) {
+        for (int dy = tileY - range; dy <= tileY + range; dy++) {
+            if (!map->isValidTile(dx, dy)) {
+                continue;
+            }
+            for (const std::weak_ptr<Entity> &entity : map->entitiesAt(dx, dy)) {
+                Unit::Ptr otherUnit = Unit::fromEntity(entity);
+                if (!otherUnit || otherUnit == sourceUnit || !otherUnit->isAlive()) {
+                    continue;
+                }
+                if (otherUnit->data()->Class == genie::Unit::Tree && m_blastType > DamageTrees) {
+                    continue;
+                }
+                if (m_data.Missile.HitMode && otherUnit->playerId() == ownerId) {
+                    continue;
+                }
+
+                // Distance from the impact to the edge of the unit
+                const float edgeX = std::max(0.f, std::abs(otherUnit->position().x - impact.x) - otherUnit->data()->Size.x * Constants::TILE_SIZE);
+                const float edgeY = std::max(0.f, std::abs(otherUnit->position().y - impact.y) - otherUnit->data()->Size.y * Constants::TILE_SIZE);
+                if (std::hypot(edgeX, edgeY) <= radius) {
+                    hitUnits.push_back(otherUnit);
+                }
+            }
+        }
+    }
+
+    for (const Unit::Ptr &hitUnit : hitUnits) {
+        float damageMultiplier = 1.f;
+        if (hitUnit->position().z < m_startingElevation) {
+            damageMultiplier = 3.f/2.f;
+        }
+        DBG << debugName << "blast hit" << hitUnit->debugName;
+        for (const genie::unit::AttackOrArmor &attack : m_attacks) {
+            hitUnit->receiveAttack(attack, damageMultiplier);
+        }
+    }
 }
 
 void Missile::die()

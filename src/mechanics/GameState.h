@@ -24,6 +24,7 @@
 
 #include "global/EventListener.h"
 
+#include <functional>
 #include <memory>
 #include <vector>
 #include <unordered_map>
@@ -89,6 +90,28 @@ public:
 
     std::shared_ptr<Player> player(size_t id);
 
+    /// Indexed by player id, 0 is gaia
+    const std::vector<std::shared_ptr<Player>> &players() const { return m_players; }
+
+    /// Whose view the screen shows (the server spectator switches between players)
+    void setHumanPlayer(const std::shared_ptr<Player> &player);
+
+    enum class WinRule {
+        LastPlayerStanding,
+        /// Two teams of teamSize players, ids 1..N against N+1..2N; a team wins when every player of the other is out
+        Teams,
+        /// Someone else decides (network client, the server sends the result)
+        None
+    };
+    void setWinRule(const WinRule rule, const int teamSize = 1) { m_winRule = rule; m_teamSize = teamSize; }
+    /// 1 or 2 once a team won, 0 if every team lost at the same time, -1 while running
+    int winningTeam() const { return m_winningTeam; }
+
+    /// Replaces the scenario or sample game setup (network client, which gets everything from the server)
+    void setSetupOverride(const std::function<void(GameState &)> &setup) { m_setupOverride = setup; }
+    /// For the setup override: players indexed by id (gaia first), and whose view to show
+    void setPlayers(const std::vector<std::shared_ptr<Player>> &players, const std::shared_ptr<Player> &human);
+
     const std::shared_ptr<UnitManager> &unitManager() { return m_unitManager; }
     const MapPtr &map() const { return map_; }
 
@@ -108,6 +131,7 @@ public:
 private:
     void setupScenario();
     void setupGame();
+    void updateTeamResult();
 
     GameState(const GameState &other) = delete;
 
@@ -125,6 +149,11 @@ private:
     std::vector<std::shared_ptr<Player>> m_players;
 
     GameType m_gameType = GameType::Default;
+
+    WinRule m_winRule = WinRule::LastPlayerStanding;
+    int m_teamSize = 1;
+    int m_winningTeam = -1;
+    std::function<void(GameState &)> m_setupOverride;
 
     std::unique_ptr<ScenarioController> m_scenarioController;
 

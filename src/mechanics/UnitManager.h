@@ -17,10 +17,14 @@
 */
 
 #pragma once
+
+#include <limits>
+#include <genie/dat/Unit.h>
 #include <memory>
 #include <unordered_set>
 
 #include "Unit.h"
+#include "UnitCommandSink.h"
 
 #include "global/EventListener.h"
 #include "render/IRenderTarget.h"
@@ -60,19 +64,28 @@ struct UnplacedBuilding {
 
 struct MapPositionSorter
 {
+    // Higher means further back (drawn first). Uses where the unit stands on
+    // the map; adding the sprite size made big buildings sort behind things
+    // that are behind them (e. g. berry bushes drawn on top of a mill).
+    static float depth(const Unit::Ptr &unit) {
+        // Flat on the ground, everything else is on top of them
+        if (unit->data()->Class == genie::Unit::Farm) {
+            return std::numeric_limits<float>::max();
+        }
+        return unit->position().toScreen().y;
+    }
+
     bool operator()(const Unit::Ptr &lhs, const Unit::Ptr &rhs) const {
-        const MapPos &mpos1 = lhs->position();
-        const MapPos &mpos2 = rhs->position();
-
-        const ScreenPos pos1 = lhs->screenRect().bottomLeft() + mpos1.toScreen();
-        const ScreenPos pos2 = rhs->screenRect().bottomLeft() + mpos2.toScreen();
-
-        if (pos1.y != pos2.y) {
-            return pos1.y < pos2.y;
+        const float depth1 = depth(lhs);
+        const float depth2 = depth(rhs);
+        if (depth1 != depth2) {
+            return depth1 < depth2;
         }
 
-        if (pos1.x != pos2.x) {
-            return pos1.x < pos2.x;
+        const float x1 = lhs->position().toScreen().x;
+        const float x2 = rhs->position().toScreen().x;
+        if (x1 != x2) {
+            return x1 < x2;
         }
 
         // std sucks
@@ -205,6 +218,17 @@ public:
 
     int targetBlinkTimeLeft(int unitID) const noexcept;
 
+    /// Network client: orders from the UI go to the sink instead of changing the game
+    void setCommandSink(IUnitCommandSink *sink) { m_commandSink = sink; }
+    IUnitCommandSink *commandSink() const { return m_commandSink; }
+
+    /// Network client: the server runs the game, here units only show what it sends
+    void setSimulationEnabled(const bool enabled) { m_simulationEnabled = enabled; }
+    bool simulationEnabled() const { return m_simulationEnabled; }
+
+    /// Selected units owned by the human player
+    UnitVector ownSelectedUnits() const;
+
 private:
     void onResearchCompleted(Player * /*player*/, int /*researchId*/) override { m_availableActionsChanged = true; }
     void onUnitMoved(Unit *unit, const MapPos &oldTile, const MapPos &newTile) override;
@@ -249,6 +273,9 @@ private:
     MapPos m_wallPlacingStart;
 
     /// Tracking state between updates
+    IUnitCommandSink *m_commandSink = nullptr;
+    bool m_simulationEnabled = true;
+
     bool m_unitsMoved = true;
     bool m_availableActionsChanged = true; // Because we might get a bunch of events in a single update, do it only once
     Time m_lastUpdateTime = 0;

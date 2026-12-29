@@ -27,7 +27,7 @@
 #include <memory>
 #include <string>
 
-static size_t s_entityCount = 0;
+static size_t s_entityCount = 1; // 0 means "no unit" in the network protocol
 
 Entity::Entity(const Entity::Type type_, const std::string &name) :
     id(s_entityCount++),
@@ -150,8 +150,12 @@ DecayingEntity::DecayingEntity(const int graphicId, float decayTime, const Size 
 
 bool DecayingEntity::update(Time time) noexcept
 {
-    if (!shouldBeRemoved()) {
+    if (shouldBeRemoved()) {
         return false;
+    }
+
+    if (m_prevTime == 0) {
+        m_prevTime = time;
     }
 
     if (!std::isinf(m_decayTimeLeft)) {

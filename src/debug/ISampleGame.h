@@ -18,8 +18,10 @@
 #pragma once
 
 #include "core/ResourceMap.h"
+#include "core/Types.h"
 
 #include <memory>
+#include <vector>
 
 struct Player;
 
@@ -33,4 +35,10 @@ public:
     virtual std::shared_ptr<Player> getGaiaPlayer() = 0;
     virtual std::shared_ptr<Player> getHumanPlayer() = 0;
     virtual std::shared_ptr<Player> getEnemyPlayer() = 0;
+
+    /// Every player except gaia, ordered by player id (1, 2, ...)
+    virtual std::vector<std::shared_ptr<Player>> players() { return { getHumanPlayer(), getEnemyPlayer() }; }
+
+    /// Where the camera should start, in map pixels; false to use the map center
+    virtual bool startCameraPosition(MapPos & /*pos*/) const { return false; }
 };

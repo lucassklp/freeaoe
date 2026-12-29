@@ -26,6 +26,7 @@
 #include "Player.h"
 #include "Farm.h"
 #include "UnitFactory.h"
+#include "global/Config.h"
 #include "actions/ActionAttack.h"
 #include "actions/ActionMove.h"
 #include "audio/AudioPlayer.h"
@@ -132,6 +133,9 @@ void UnitManager::onUnitMoved(Unit *unit, const MapPos &oldTile, const MapPos &n
 
 void UnitManager::onTileHidden(const int playerID, const int tileX, const int tileY)
 {
+    if (!m_simulationEnabled) {
+        return;
+    }
     ///TODO: use unitdiscovered/unitdisappeared
     // TODO: this should be tracked by player? just care for the human for now
     std::vector<std::weak_ptr<Entity>> entities = m_map->entitiesAt(tileX, tileY);
@@ -160,6 +164,9 @@ void UnitManager::onTileHidden(const int playerID, const int tileX, const int ti
 
 void UnitManager::onTileDiscovered(const int playerID, const int tileX, const int tileY)
 {
+    if (!m_simulationEnabled) {
+        return;
+    }
     std::unordered_set<StaticEntity::Ptr>::iterator staticEntityIterator = m_staticEntities.begin();
     while (staticEntityIterator != m_staticEntities.end()) {
         const StaticEntity::Ptr &entity = *staticEntityIterator;
@@ -203,6 +210,9 @@ void UnitManager::onTileDiscovered(const int playerID, const int tileX, const in
 
 void UnitManager::onUnitDiscovered(Player *player, Unit *unit)
 {
+    if (!m_simulationEnabled) {
+        return;
+    }
     if (unit->actions.autoConvert) { // Not sure about the best way for this
         const uint8_t targetId = player->playerId;
         DBG << targetId << m_players.size();
@@ -241,7 +251,7 @@ bool UnitManager::update(Time time)
 {
     bool updated = false;
 
-    if (m_unitsMoved) {
+    if (m_unitsMoved && m_simulationEnabled) {
         m_unitsMoved = false;
 
         for (const Unit::Ptr &unit : m_unitsWithActions) {
@@ -378,6 +388,15 @@ bool UnitManager::onLeftClick(const ScreenPos &screenPos, const CameraPtr &camer
         MapPos targetPos = camera->absoluteMapPos(screenPos);
         Unit::Ptr targetUnit = unitAt(screenPos, camera, Enemy);
 
+        if (m_commandSink) {
+            if (targetUnit) {
+                m_commandSink->actOn(ownSelectedUnits(), targetUnit);
+            } else {
+                WARN << "Attacking the ground is not supported over the network";
+            }
+            break;
+        }
+
         for (const Unit::Ptr &unit : m_selectedUnits) {
             if (unit->playerId() != humanPlayer->playerId) {
                 continue;
@@ -421,6 +440,11 @@ bool UnitManager::onLeftClick(const ScreenPos &screenPos, const CameraPtr &camer
             break;
         }
 
+        if (m_commandSink) {
+            m_commandSink->garrison(ownSelectedUnits(), targetUnit);
+            break;
+        }
+
         for (const Unit::Ptr &unit : m_selectedUnits) {
             if (unit->playerId() != humanPlayer->playerId) {
                 continue;
@@ -460,6 +484,34 @@ void UnitManager::onRightClick(const ScreenPos &screenPos, const CameraPtr &came
         return;
     }
     bool foundTasks = false;
+
+    if (m_commandSink) {
+        const UnitVector units = ownSelectedUnits();
+        if (units.empty()) {
+            return;
+        }
+
+        Unit::Ptr target;
+        for (const Task &task : m_tasksUnderCursor) {
+            target = task.target.lock();
+            if (target) {
+                break;
+            }
+        }
+
+        if (target) {
+            m_commandSink->actOn(units, target);
+            m_targetBlinkTimeLeft[target->id] = 3000;
+            AudioPlayer::instance().playSound(units.front()->data()->Action.AttackSound, humanPlayer->civilization.id());
+            return;
+        }
+
+        const MapPos mapPos = camera->absoluteMapPos(screenPos).clamped(m_map->pixelSize());
+        m_commandSink->move(units, mapPos);
+        m_moveTargetMarker->moveTo(mapPos);
+        AudioPlayer::instance().playSound(units.front()->data()->Action.MoveSound, humanPlayer->civilization.id());
+        return;
+    }
 
     if (!m_tasksUnderCursor.isEmpty()) {
         for (Task task : m_tasksUnderCursor) {
@@ -842,6 +894,11 @@ void UnitManager::enqueueProduceUnit(const genie::Unit *unitData, const UnitVect
         return;
     }
 
+    if (m_commandSink) {
+        m_commandSink->train(producer, unitData->ID);
+        return;
+    }
+
     producer->enqueueProduceUnit(unitData);
 }
 
@@ -855,6 +912,13 @@ void UnitManager::enqueueResearch(const genie::Tech *techData, const UnitVector 
     Building::Ptr producer = Building::fromUnit(producers[0]);
     if (!producer) {
         WARN << "Invalid producer";
+        return;
+    }
+
+    if (m_commandSink) {
+        Player::Ptr owner = producer->player().lock();
+        REQUIRE(owner, return);
+        m_commandSink->research(producer, owner->civilization.techId(techData));
         return;
     }
 
@@ -932,6 +996,7 @@ void UnitManager::onCursorPositionChanged(const ScreenPos &pos, const CameraPtr 
             if (!task.isValid()) {
                 return false;
             }
+            task.target = target;
 
             // TODO: should we check for multiple tasks and prioritize?
             m_tasksUnderCursor.add(task);
@@ -972,6 +1037,12 @@ void UnitManager::placeBuilding(const UnplacedBuilding &building)
         return;
     }
 
+    if (m_commandSink) {
+        // The server creates the foundation, it shows up in the next snapshot
+        m_commandSink->build(ownSelectedUnits(), building.unitID, building.position, building.orientation);
+        return;
+    }
+
     Unit::Ptr unit = UnitFactory::Inst().createUnit(building.unitID, m_humanPlayer.lock(), *this);
     Building::Ptr buildingToPlace = Building::fromUnit(unit);
 
@@ -997,7 +1068,7 @@ void UnitManager::placeBuilding(const UnplacedBuilding &building)
 
     buildingToPlace->isVisible = true;
     add(buildingToPlace, building.position);
-    buildingToPlace->setCreationProgress(0);
+    buildingToPlace->setCreationProgress(Config::fastTest() ? buildingToPlace->data()->Creatable.TrainTime : 0);
     DBG << building.orientation;
     if (building.graphic->sprite()) {
         unit->setAngle(building.graphic->sprite()->orientationToAngle(building.orientation));
@@ -1025,6 +1096,17 @@ void UnitManager::placeBuilding(const UnplacedBuilding &building)
         task.target = buildingToPlace;
         IAction::assignTask(task, selectedUnit, IAction::AssignType::Replace);
     }
+}
+
+UnitVector UnitManager::ownSelectedUnits() const
+{
+    UnitVector units;
+    for (const Unit::Ptr &unit : m_selectedUnits) {
+        if (unit->playerId() == m_humanPlayerID) {
+            units.push_back(unit);
+        }
+    }
+    return units;
 }
 
 void UnitManager::playSound(const Unit::Ptr &unit)

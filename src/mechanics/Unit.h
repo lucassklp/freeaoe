@@ -248,6 +248,8 @@ struct Unit : public Entity
 
     /// Has been killed, and finished the death animation
     bool isDead() const noexcept;
+    /// Animals: killed first, then the carcass is gathered for food
+    bool isHuntable() const noexcept;
 
     /// Is neither dead nor dying (showing the death animation)
     bool isAlive() const noexcept { return !isDying() && !isDead(); }
@@ -267,6 +269,10 @@ struct Unit : public Entity
     // Checking task swap IDs
     bool canMatchGenieUnitID(const int otherID) const;
     // TODO: need basically the same for all attributes
+
+    /// Network clients don't run actions, the server tells what the unit is doing
+    void setRemoteState(const IAction::Type type, const genie::ActionType taskType, const IAction::UnitState state);
+    void setRemoteHitpoints(const float hitpoints, const bool dying);
 
 protected:
     friend struct UnitActionHandler;
@@ -293,6 +299,11 @@ protected:
 
     // Need to store it since it can change
     int m_lineOfSight = 0;
+
+    bool m_hasRemoteState = false;
+    IAction::Type m_remoteType = IAction::Type::None;
+    genie::ActionType m_remoteTaskType = genie::ActionType::None;
+    IAction::UnitState m_remoteUnitState = IAction::Idle;
 
 private:
     void onDamageTaken();

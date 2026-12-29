@@ -1,4 +1,6 @@
 #include "Civilization.h"
+#include <genie/dat/Graphic.h>
+#include "resource/AssetManager.h"
 
 #include <genie/Types.h>
 #include <genie/dat/Civ.h>
@@ -49,6 +51,16 @@ const std::vector<const genie::Tech *> &Civilization::researchAvailableAt(int16_
     return m_researchAvailable.at(creator);
 }
 
+int Civilization::techId(const genie::Tech *tech) const
+{
+    for (const std::pair<const uint16_t, genie::Tech> &entry : m_techs) {
+        if (&entry.second == tech) {
+            return entry.first;
+        }
+    }
+    return -1;
+}
+
 const genie::Tech &Civilization::tech(const uint16_t id) const
 {
     if (m_techs.find(id) == m_techs.end()) {
@@ -84,6 +96,56 @@ const genie::Unit &Civilization::unitData(uint32_t id) const
     }
 
     return m_unitsData[id];
+}
+
+// Not all data sets have all the graphics (e. g. the trial lacks the imperial
+// age town center), better to keep the old looks than to turn invisible
+static bool graphicHasArt(const int graphicId, const int depth = 0)
+{
+    if (graphicId < 0 || depth > 2) {
+        return false;
+    }
+    const genie::Graphic &graphic = DataManager::Inst().getGraphic(graphicId);
+    if (graphic.SLP >= 0 && AssetManager::Inst()->getSlp(graphic.SLP)) {
+        return true;
+    }
+    for (const genie::GraphicDelta &delta : graphic.Deltas) {
+        if (graphicHasArt(delta.GraphicID, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Civilization::upgradeUnitInPlace(const uint16_t fromId, const uint16_t toId)
+{
+    if (fromId >= m_unitsData.size() || toId >= m_unitsData.size()) {
+        WARN << "invalid unit id" << fromId << toId;
+        return false;
+    }
+
+    genie::Unit &target = m_unitsData[fromId];
+    const genie::unit::Creatable creatable = target.Creatable;
+    const bool enabled = target.Enabled;
+
+    const genie::Unit previous = target;
+    target = m_unitsData[toId];
+
+    if (!graphicHasArt(target.StandingGraphic.first)) {
+        WARN << "No graphics for" << target.Name << "keeping the looks of" << previous.Name;
+        target.StandingGraphic = previous.StandingGraphic;
+        target.DyingGraphic = previous.DyingGraphic;
+        target.UndeadGraphic = previous.UndeadGraphic;
+        target.DamageGraphics = previous.DamageGraphics;
+        target.Building.ConstructionGraphicID = previous.Building.ConstructionGraphicID;
+        target.Building.SnowGraphicID = previous.Building.SnowGraphicID;
+    }
+
+    target.ID = fromId;
+    target.Enabled = enabled;
+    target.Creatable = creatable;
+
+    return true;
 }
 
 void Civilization::enableUnit(const uint16_t id)
@@ -153,6 +215,19 @@ void Civilization::applyData(const genie::Civ &data)
             continue;
         }
         m_unitsData[i] = data.Units[i];
+
+        // The gate graphics are drawn along the other map axis than the one
+        // their size is given in (a gate "along x" spans y here), so swap the
+        // size to match what is drawn
+        genie::Unit &unit = m_unitsData[i];
+        if (unit.Class == genie::Unit::Gate) {
+            std::swap(unit.Size.x, unit.Size.y);
+            std::swap(unit.ClearanceSize.x, unit.ClearanceSize.y);
+            std::swap(unit.OutlineSize.x, unit.OutlineSize.y);
+            for (genie::unit::BuildingAnnex &annex : unit.Building.Annexes) {
+                std::swap(annex.Misplacement.first, annex.Misplacement.second);
+            }
+        }
     }
 
     for (const genie::Unit &unit : m_unitsData) {

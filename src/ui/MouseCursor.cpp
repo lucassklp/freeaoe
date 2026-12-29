@@ -1,4 +1,5 @@
 #include "MouseCursor.h"
+#include "mechanics/Unit.h"
 
 #include <genie/resource/SlpFile.h>
 #include <genie/dat/UnitCommand.h>
@@ -49,7 +50,11 @@ bool MouseCursor::update(const std::shared_ptr<UnitManager> &unitManager)
 
         REQUIRE(targetAction.data, return false);
 
-        if (targetAction.data->ActionType == genie::ActionType::Combat) {
+        // Hunting a live animal means killing it first
+        const Unit::Ptr target = targetAction.target.lock();
+        const bool huntingLive = targetAction.data->ActionType == genie::ActionType::Hunt && target && target->isHuntable() && target->healthLeft() > 0;
+
+        if (targetAction.data->ActionType == genie::ActionType::Combat || huntingLive) {
             return setCursor(MouseCursor::Attack);
         } else {
             return setCursor(MouseCursor::Action);

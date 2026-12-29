@@ -190,7 +190,9 @@ static bool checkForAutoConvert(const Unit::Ptr &unit)
 Unit::Ptr UnitFactory::createUnit(const int ID, const Player::Ptr &owner, UnitManager &unitManager)
 {
     const genie::Unit &gunit = owner->civilization.unitData(ID);
-    owner->applyResearch(gunit.Building.TechID);
+    if (gunit.Type < genie::Unit::BuildingType) {
+        owner->applyResearch(gunit.Building.TechID);
+    } // buildings apply theirs when the construction is done
 
     Unit::Ptr unit;
     if (ID == Unit::Farm) { // Farms are very special (shortbus special), so better to just use a special class
@@ -223,7 +225,6 @@ Unit::Ptr UnitFactory::createUnit(const int ID, const Player::Ptr &owner, UnitMa
     if (gunit.Type >= genie::Unit::BuildingType) {
         if (gunit.Building.StackUnitID >= 0) {
             const genie::Unit &stackData = owner->civilization.unitData(gunit.Building.StackUnitID);
-            owner->applyResearch(gunit.Building.TechID);
 
             Unit::Annex annex;
             annex.unit = std::make_shared<Unit>(stackData, owner, unitManager);
@@ -235,7 +236,6 @@ Unit::Ptr UnitFactory::createUnit(const int ID, const Player::Ptr &owner, UnitMa
                 continue;
             }
             const genie::Unit &stackGUnit = owner->civilization.unitData(annexData.UnitID);
-            owner->applyResearch(stackGUnit.Building.TechID);
 
             Unit::Annex annex;
             annex.offset = MapPos(annexData.Misplacement.first * -48, annexData.Misplacement.second * -48);

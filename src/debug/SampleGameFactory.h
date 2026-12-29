@@ -30,6 +30,9 @@ class UnitManager;
 enum class GameSampleId {
     AllUnitsGameSample,
     BasicGameSample,
+    ArabiaGameSample,
+    ArenaGameSample,
+    DuelGameSample,
 };
 
 class SampleGameFactory

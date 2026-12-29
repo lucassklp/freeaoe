@@ -135,7 +135,9 @@ bool GameState::init()
     map_ = std::make_shared<Map>();
     m_unitManager->setMap(map_);
 
-    if (scenario_) {
+    if (m_setupOverride) {
+        m_setupOverride(*this);
+    } else if (scenario_) {
         setupScenario();
     } else {
         setupGame();
@@ -157,6 +159,14 @@ bool GameState::update(Time time)
 
     //game_server_->update();
     //game_client_->update();
+
+    if (m_winRule == WinRule::Teams) {
+        updateTeamResult();
+        return updated;
+    }
+    if (m_winRule == WinRule::None) {
+        return updated;
+    }
 
     std::vector<Player::Ptr> playersAlive;
     for (const Player::Ptr &player : m_players) {
@@ -195,6 +205,47 @@ Player::Ptr GameState::player(size_t id)
         return nullptr;
     }
     return m_players[id];
+}
+
+void GameState::setHumanPlayer(const Player::Ptr &player)
+{
+    if (!player) {
+        return;
+    }
+    m_humanPlayer = player;
+    m_unitManager->setHumanPlayer(player);
+}
+
+void GameState::setPlayers(const std::vector<Player::Ptr> &players, const Player::Ptr &human)
+{
+    m_players = players;
+    m_unitManager->setPlayers(m_players);
+    setHumanPlayer(human);
+}
+
+void GameState::updateTeamResult()
+{
+    if (m_winningTeam >= 0) {
+        return;
+    }
+
+    bool teamAlive[3] = { false, false, false };
+    for (const Player::Ptr &player : m_players) {
+        if (!player || player->playerId == UnitManager::GaiaID || player->playerId > m_teamSize * 2) {
+            continue;
+        }
+        if (player->alive) {
+            teamAlive[player->playerId <= m_teamSize ? 1 : 2] = true;
+        }
+    }
+
+    if (teamAlive[1] && teamAlive[2]) {
+        return;
+    }
+
+    m_winningTeam = teamAlive[1] ? 1 : (teamAlive[2] ? 2 : 0);
+    const int humanTeam = m_humanPlayer && m_humanPlayer->playerId > m_teamSize ? 2 : 1;
+    result = (m_winningTeam == humanTeam) ? Result::Won : Result::Lost;
 }
 
 void GameState::moveCameraTo(const MapPos &newTarget)
@@ -337,12 +388,14 @@ void GameState::setupGame()
     m_unitManager->setHumanPlayer(m_humanPlayer);
 
     m_players.push_back(sampleGameSetup->getGaiaPlayer());
-    m_players.push_back(m_humanPlayer);
-    m_players.push_back(sampleGameSetup->getEnemyPlayer());
+    for (const Player::Ptr &player : sampleGameSetup->players()) {
+        m_players.push_back(player);
+    }
 
     m_unitManager->setPlayers(m_players);
     sampleGameSetup->setupUnits();
 
     MapPos cameraPos(map_->pixelWidth() / 2.f, map_->pixelHeight()  / 2.f);
+    sampleGameSetup->startCameraPosition(cameraPos);
     renderTarget_->camera()->setTargetPosition(cameraPos);
 }

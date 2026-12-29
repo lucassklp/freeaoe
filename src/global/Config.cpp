@@ -398,11 +398,28 @@ Config::Config(const std::string &applicationName)
             { Config::GamePath, "game-path", "Path to AoE installation with data files", Config::HasArgument, Config::Stored },
             { Config::ScenarioFile, "scenario-file", "Path to scenario file to load", Config::HasArgument, Config::NotStored },
             { Config::SinglePlayer, "single-player", "Launch a simple test map", Config::NoArgument, Config::NotStored },
-            { Config::GameSample, "game-sample", "Game samples to load", Config::HasArgument, Config::NotStored },
+            { Config::GameSample, "game-sample", "Game samples to load: basic, all, arabia, arena, duel", Config::HasArgument, Config::NotStored },
+            { Config::MapSeed, "map-seed", "Seed for generated maps (arabia, arena); random if not set", Config::HasArgument, Config::NotStored },
+            { Config::MapSize, "map-size", "Size in tiles of generated maps (default 168)", Config::HasArgument, Config::NotStored },
+            { Config::FastTest, "fast-test", "Testing only: lots of resources, instant buildings, 5 second ages", Config::NoArgument, Config::NotStored },
+            { Config::TestArmy, "test-army", "Testing only (generated maps): start in the Imperial Age with one of every land unit", Config::NoArgument, Config::NotStored },
             { Config::PrintHelp, "help", "Show usage", Config::NoArgument, Config::NotStored },
             { Config::SoundVolume, "sound-volume", "Sound volume", Config::HasArgument, Config::Stored },
             { Config::MusicVolume, "music-volume", "Music volume", Config::HasArgument, Config::Stored },
             { Config::Language, "language", "Language, e. g. 'en' or 'jp', only for HD so far", Config::HasArgument, Config::Stored },
+
+            { Config::Server, "server", "Host a network game (UDP), the window shows the spectator view", Config::NoArgument, Config::NotStored },
+            { Config::Port, "port", "UDP port of the server (default 27015)", Config::HasArgument, Config::NotStored },
+            { Config::TeamSize, "team-size", "Players per team in a network game, 1 to 4 (default 1)", Config::HasArgument, Config::NotStored },
+            { Config::Connect, "connect", "Join a network game, host:port", Config::HasArgument, Config::NotStored },
+            { Config::PlayerName, "player-name", "Name in a network game", Config::HasArgument, Config::NotStored },
+            { Config::Team, "team", "Team to join in a network game, 1 or 2 (default: the one with fewer players)", Config::HasArgument, Config::NotStored },
+            { Config::NetLoss, "net-loss", "Testing only: percentage of network packets the server drops", Config::HasArgument, Config::NotStored },
+            { Config::LogDir, "log-dir", "Where the server writes the match logs (default: logs)", Config::HasArgument, Config::NotStored },
+            { Config::AllowObservers, "allow-observers", "Let clients connect with --watch to see a player's view (they see that player's team vision)", Config::NoArgument, Config::NotStored },
+            { Config::WindowScale, "window-scale", "Draw the window smaller or bigger, e. g. 0.9 (the game still works in 1280x1024)", Config::HasArgument, Config::NotStored },
+            { Config::WindowPos, "window-pos", "Where to put the window on the screen, x,y", Config::HasArgument, Config::NotStored },
+            { Config::Watch, "watch", "Join a network game as an observer of this player id: see exactly what that player sees, no orders", Config::HasArgument, Config::NotStored },
 
 
             // Not actually parsed here (need it earlier to enable it), just so it knows about it
@@ -496,7 +513,8 @@ bool Config::parseOption(const std::string &option)
         return false;
     }
 
-    setValue(it->second.id, value);
+    // Flags without an argument need some value, or isOptionSet() says no
+    setValue(it->second.id, (it->second.argumentType == NoArgument && value.empty()) ? std::string("1") : value);
 
     emit(it->second.id);
 

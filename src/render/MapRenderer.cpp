@@ -18,6 +18,8 @@
 
 #include "MapRenderer.h"
 
+#include <SFML/Graphics/VertexArray.hpp>
+
 #include <genie/dat/TerrainBlock.h>
 #include <genie/resource/EdgeFiles.h>
 
@@ -180,6 +182,9 @@ void MapRenderer::updateTexture()
 
     m_textureTarget->clear();
 
+    sf::VertexArray grid(sf::Lines);
+    const sf::Color gridColor(0, 0, 0, 70);
+
     Drawable::Circle invalidIndicator;
     invalidIndicator.radius = Constants::TILE_SIZE;
     invalidIndicator.pointCount = 4;
@@ -244,10 +249,26 @@ void MapRenderer::updateTexture()
             }
             m_textureTarget->draw(unexploredMask(mapTile.slopes.self.toGenie(), m_visibilityMap->edgeTileNum(col, row, VisibilityMap::Unexplored)), spos);
 
+            if (m_gridVisible) {
+                // Two edges per tile cover the whole grid
+                const float yOffset = mapTile.yOffset > 0 ? mapTile.yOffset * 2.f : 0.f;
+                const ScreenPos corner = renderTarget_->camera()->absoluteScreenPos(rect.topLeft()) - ScreenPos(0, yOffset);
+                const ScreenPos alongX = renderTarget_->camera()->absoluteScreenPos(MapPos(rect.x + rect.width, rect.y, rect.z)) - ScreenPos(0, yOffset);
+                const ScreenPos alongY = renderTarget_->camera()->absoluteScreenPos(MapPos(rect.x, rect.y + rect.height, rect.z)) - ScreenPos(0, yOffset);
+                grid.append(sf::Vertex(sf::Vector2f(corner.x, corner.y), gridColor));
+                grid.append(sf::Vertex(sf::Vector2f(alongX.x, alongX.y), gridColor));
+                grid.append(sf::Vertex(sf::Vector2f(corner.x, corner.y), gridColor));
+                grid.append(sf::Vertex(sf::Vector2f(alongY.x, alongY.y), gridColor));
+            }
+
 //            text.setString(std::to_string(col) + "," + std::to_string(row));
 //            text.setPosition(spos.x, spos.y);
 //            m_textureTarget.draw(text);
         }
+    }
+
+    if (grid.getVertexCount() > 0) {
+        m_textureTarget->draw(grid);
     }
 }
 

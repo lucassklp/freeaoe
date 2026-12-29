@@ -21,6 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <algorithm>
+#include <vector>
 #include <memory>
 #include <string>
 #include <unordered_map>

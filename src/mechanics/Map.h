@@ -74,6 +74,7 @@ public:
     Map();
 
     void setupBasic() noexcept;
+    void setupEmpty(const int cols, const int rows, const int terrainId) noexcept;
     void setupAllunitsMap() noexcept;
 
     void create(const genie::ScnMap &mapDescription);

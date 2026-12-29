@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
@@ -62,6 +63,26 @@ struct VisibilityMap
         isDirty = true;
 
         EventManager::tileDiscovered(m_playerId, tileX, tileY);
+    }
+
+    /// Sets a tile directly, without events; for maps that are not driven by
+    /// units (the team union on the server, the map received by a client)
+    void setVisibility(const int tileX, const int tileY, const Visibility visibility) {
+        const size_t index = tileY * Constants::MAP_MAX_SIZE + tileX;
+        if (IS_UNLIKELY(index >= m_visibility.size())) {
+            return;
+        }
+        const int raw = visibility == Unexplored ? int(Unexplored) : (visibility == Explored ? 0 : 1);
+        if (visibilityAt(tileX, tileY) != visibility) {
+            isDirty = true;
+        }
+        m_visibility[index] = raw;
+    }
+
+    /// Makes every tile visible for good (units looking at tiles only change a large count)
+    void revealAll() {
+        std::fill(m_visibility.begin(), m_visibility.end(), 1 << 24);
+        isDirty = true;
     }
 
     void addUnitLookingAt(const int tileX, const int tileY) {
@@ -149,6 +170,12 @@ struct Player : public EventListener
     ///////////////////
     /// Tech
     bool researchAvailable(const int researchId) { return m_currentlyAvailableTechs.count(researchId); }
+    bool hasResearched(const int researchId) const { return m_researchedTechs.count(researchId); }
+    /// Not available yet, but only waiting on things the player builds (e. g. the
+    /// buildings needed for the next age), not on other research: show it disabled
+    bool researchPendingBuildings(const int researchId) const;
+    size_t researchedCount() const { return m_researchedTechs.size(); }
+    const std::unordered_set<int> &researchedTechs() const { return m_researchedTechs; }
     void applyResearch(const int researchId);
     void applyTechEffect(const int effectId);
     void applyTechEffectCommand(const genie::EffectCommand &effect);
@@ -183,6 +210,8 @@ struct Player : public EventListener
         setAvailableResource(type, m_resourcesAvailable[type] + amount);
     }
     void setAvailableResource(const genie::ResourceType type, float newValue);
+    /// For network clients, which get the value from the server
+    void setUsedResource(const genie::ResourceType type, float newValue) { m_resourcesUsed[type] = newValue; }
 
     float resourcesAvailable(const genie::ResourceType type) const {
         ResourceMap::const_iterator it = m_resourcesAvailable.find(type);
@@ -230,13 +259,20 @@ private:
 
     void updateAvailableTechs();
 
+    bool requirementsMet(const genie::Tech &tech) const;
+
+    void applyImplicitResearch();
+
+    bool reachableWithoutResearch(const int techId, const int depth) const;
+
     // group 0 == ungrouped
     std::vector<std::unordered_set<Unit*>> m_unitGroups;
 
     ResourceMap m_resourcesUsed;
     ResourceMap m_resourcesAvailable;
     std::unordered_set<Unit*> m_units;
-    std::unordered_set<int> m_activeTechs;
+    std::unordered_set<int> m_activeTechs; // effect ids that have been applied
+    std::unordered_set<int> m_researchedTechs; // tech ids that are done
     std::vector<DiplomaticStance> m_diplomaticStances;
     std::unordered_map<int, genie::Tech> m_currentlyAvailableTechs;
 

@@ -292,6 +292,7 @@ private:
         int interfacePage = 0;
 
         bool showBorder = true;
+        bool disabled = false;
 
         Type type = Other;
     };
@@ -326,6 +327,7 @@ private:
     std::vector<InterfaceButton> currentButtons;
     bool m_dirty = true;
     bool m_buttonsDirty = true;
+    size_t m_researchedCount = 0;
 
     int m_buttonSize = 40; // TODO: put this in a central place
     int m_bottomOffset = 40;

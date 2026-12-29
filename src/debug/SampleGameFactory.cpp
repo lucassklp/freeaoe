@@ -20,6 +20,8 @@
 
 #include "AllunitsGameSample.h"
 #include "BasicGameSample.h"
+#include "DuelGameSample.h"
+#include "GeneratedMapGame.h"
 
 class UnitManager;
 
@@ -34,6 +36,12 @@ SampleGamePtr SampleGameFactory::createGameSetup(const std::shared_ptr<Map> &map
     switch (gameSampleId) {
         case GameSampleId::AllUnitsGameSample:
             return std::make_shared<AllunitsGameSample>(map, unitManager);
+        case GameSampleId::ArabiaGameSample:
+            return std::make_shared<GeneratedMapGame>(map, unitManager, GeneratedMapGame::Style::Arabia);
+        case GameSampleId::ArenaGameSample:
+            return std::make_shared<GeneratedMapGame>(map, unitManager, GeneratedMapGame::Style::Arena);
+        case GameSampleId::DuelGameSample:
+            return std::make_shared<DuelGameSample>(map, unitManager);
         case GameSampleId::BasicGameSample:
         default:
             return std::make_shared<BasicGameSample>(map, unitManager);
@@ -46,6 +54,12 @@ void SampleGameFactory::setSampleFromAlias(const std::string &alias)
         this->gameSampleId = GameSampleId::BasicGameSample;
     } else  if (std::string("all") == alias) {
         this->gameSampleId = GameSampleId::AllUnitsGameSample;
+    } else if (std::string("arabia") == alias) {
+        this->gameSampleId = GameSampleId::ArabiaGameSample;
+    } else if (std::string("arena") == alias) {
+        this->gameSampleId = GameSampleId::ArenaGameSample;
+    } else if (std::string("duel") == alias) {
+        this->gameSampleId = GameSampleId::DuelGameSample;
     }
 }
 

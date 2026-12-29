@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="BasicControls/BasicControls.csproj" />
+  <Project Path="FreeAoe/FreeAoe.csproj" />
+</Solution>

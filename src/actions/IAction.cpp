@@ -28,6 +28,7 @@
 #include "ActionGather.h"
 #include "ActionMove.h"
 #include "ActionGarrison.h"
+#include "ActionConvert.h"
 #include "core/Logger.h"
 #include "global/EventManager.h"
 #include "mechanics/Player.h"
@@ -104,6 +105,19 @@ void IAction::assignTask(const Task &task, const std::shared_ptr<Unit> &unit, co
         ActionPtr combatAction = std::make_shared<ActionAttack>(unit, task);
         combatAction->requiredUnitID = task.unitId;
         unit->actions.queueAction(combatAction);
+        break;
+    }
+    case genie::ActionType::Convert: {
+        if (!target) {
+            DBG << "Can't convert nothing";
+            return;
+        }
+        if (assignType == AssignType::Replace) {
+            unit->actions.clearActionQueue();
+        }
+        ActionPtr convertAction = std::make_shared<ActionConvert>(unit, task);
+        convertAction->requiredUnitID = task.unitId;
+        unit->actions.queueAction(convertAction);
         break;
     }
     case genie::ActionType::Garrison: {
