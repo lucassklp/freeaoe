@@ -104,12 +104,12 @@ IAction::UpdateResult ActionConvert::update(Time time)
 
     monk->setAngle(monk->position().toScreen().angleTo(target->position().toScreen()));
 
+    // The conversion time only counts while the monk is in range: walking
+    // after a target that ran away starts the conversion over
     if (!m_converting) {
         m_converting = true;
-        if (!m_startTime) {
-            m_startTime = time;
-            m_lastRoll = time;
-        }
+        m_startTime = time;
+        m_lastRoll = time;
         return UpdateResult::Updated;
     }
 

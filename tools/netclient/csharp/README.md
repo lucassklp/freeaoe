@@ -228,7 +228,7 @@ There are also handy extensions for any collection of objects:
 | `Columns`, `Rows`, `Center`, `Contains(...)` | Map size. |
 | `VisibilityAt(...)`, `IsVisible(pos)`, `IsExplored(pos)`, `ExploredFraction` | What the team sees or has seen. |
 | `TileAt(x, y)` | Visibility and terrain of the tile. The terrain is `null` until the tile has been explored. |
-| `SpotsAround(center, minRadius, maxRadius, awayFrom)` | Explored spots in rings around a point: candidates for `BuildAsync`. |
+| `SpotsAround(center, minRadius, maxRadius, awayFrom)` | Spots the team sees right now, in rings around a point: candidates for `BuildAsync`. |
 
 ### Known types
 

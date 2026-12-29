@@ -110,6 +110,9 @@ private:
     FragmentAssembler m_fragments;
 
     uint32_t m_token = 0;
+    // Knocking with our token after losing the server. Until its Welcome comes the
+    // server has a new channel and we the old one, so nothing else is sent or used
+    bool m_reconnecting = false;
     WelcomeMsg m_welcome;
     std::optional<StartMsg> m_start;
     bool m_rejected = false;
@@ -123,6 +126,8 @@ private:
     std::unordered_map<const Unit *, uint32_t> m_serverIds;
 
     std::optional<SnapshotMsg> m_pendingSnapshot;
+    // Terrain that came with Start, before the world exists (applied in attach())
+    std::vector<TerrainMsg> m_pendingTerrain;
     uint32_t m_lastSnapshot = 0;
     bool m_cameraPlaced = false;
     bool m_terrainDirty = false;

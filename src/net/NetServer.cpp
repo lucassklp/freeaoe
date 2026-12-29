@@ -196,6 +196,7 @@ void NetServer::handleDatagram(const uint8_t *data, const size_t size, const sf:
     }
 
     session->lastHeard = now;
+    session->rejoinPending = false; // talking on the new channel
     if (!session->connected && !session->observer) {
         session->connected = true;
         JsonObject line = sessionLine("reconnected", *session);
@@ -254,13 +255,21 @@ void NetServer::handleHello(const Header &header, ByteReader &reader, const sf::
     // Reconnecting with the token from an earlier Welcome
     if (header.token != 0) {
         if (Session *session = sessionForToken(header.token)) {
-            // Whether the connection really dropped or only went quiet for a while, the
-            // client starts its reliable channel over when it gets the Welcome, so we do too
             session->address = address;
             session->port = port;
+            session->lastHeard = now;
+
+            // Already started over for this reconnection, the Welcome got lost
+            if (session->rejoinPending) {
+                sendWelcome(*session);
+                return;
+            }
+
+            // Whether the connection really dropped or only went quiet for a while, the
+            // client starts its reliable channel over when it gets the Welcome, so we do too
             session->connected = true;
             session->left = false;
-            session->lastHeard = now;
+            session->rejoinPending = true;
             session->channel.reset();
             std::fill(session->terrainSent.begin(), session->terrainSent.end(), 0);
 
@@ -393,13 +402,19 @@ void NetServer::handleObserverHello(const HelloMsg &hello, const uint32_t token,
         return;
     }
 
-    // A repeated Hello: our Welcome got lost, or it lost the connection for a while.
-    // Either way the client starts over, so it gets everything again.
+    // A repeated Hello. Without a token our Welcome got lost (or it knocked twice
+    // while waiting): the channel goes on. With the token it lost the connection
+    // for a while and starts over, so it gets everything again.
     for (Session &session : m_observers) {
         if (session.used && ((session.address == address && session.port == port) || (token != 0 && session.token == token))) {
             session.address = address;
             session.port = port;
             session.lastHeard = now;
+            if (token == 0 || session.rejoinPending) {
+                sendWelcome(session);
+                return;
+            }
+            session.rejoinPending = true;
             session.channel.reset();
             std::fill(session.terrainSent.begin(), session.terrainSent.end(), 0);
             sendWelcome(session);

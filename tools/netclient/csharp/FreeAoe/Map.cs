@@ -55,7 +55,7 @@ public sealed class Map
     }
 
     /// <summary>
-    /// Explored spots around <paramref name="center"/>, ring by ring from <paramref name="minRadius"/>
+    /// Spots the team sees right now around <paramref name="center"/>, ring by ring from <paramref name="minRadius"/>
     /// to <paramref name="maxRadius"/> tiles, 12 per ring. With <paramref name="awayFrom"/>, each ring
     /// starts on the side facing away from that point (e.g. the map center, to build behind your base).
     /// Good candidates to try a build order on: the server says which spots are free.
@@ -73,7 +73,8 @@ public sealed class Map
                 if (x < 1 || y < 1 || x >= Columns - 2 || y >= Rows - 2 || !seen.Add((x, y))) {
                     continue;
                 }
-                if (VisibilityAt(x, y) != TileVisibility.Unexplored) {
+                // The server only accepts BUILD on ground the team sees right now
+                if (VisibilityAt(x, y) == TileVisibility.Visible) {
                     yield return new Position(x, y);
                 }
             }

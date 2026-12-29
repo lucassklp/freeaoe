@@ -145,7 +145,27 @@ bool Civilization::upgradeUnitInPlace(const uint16_t fromId, const uint16_t toId
     target.Enabled = enabled;
     target.Creatable = creatable;
 
+    // A later upgrade from toId has to land here
+    if (toId != fromId) {
+        m_upgradedInPlace[toId] = fromId;
+    }
+
     return true;
+}
+
+uint16_t Civilization::inPlaceId(const uint16_t id) const
+{
+    // Follow chains (A -> B -> C keeps A); a few steps at most, but don't
+    // trust the data to be free of loops
+    uint16_t resolved = id;
+    for (int i = 0; i < 16; i++) {
+        const std::unordered_map<uint16_t, uint16_t>::const_iterator it = m_upgradedInPlace.find(resolved);
+        if (it == m_upgradedInPlace.end()) {
+            break;
+        }
+        resolved = it->second;
+    }
+    return resolved;
 }
 
 void Civilization::enableUnit(const uint16_t id)

@@ -75,7 +75,7 @@ float dx = townCenter.Position.X < game.Map.Center.X ? -2 : 2;
 Say($"move: {await villager.MoveAsync(villager.Position.Offset(dx, 0))}");
 await Task.Delay(1500);
 
-// 4. Build a house. Placing can fail (blocked, unexplored, too little wood):
+// 4. Build a house. Placing can fail (blocked, not in sight, too little wood):
 //    the result says why, so try the next spot.
 Say($"we have {me.Resources}, population {me.Population}/{me.PopulationCap}");
 Building? house = null;

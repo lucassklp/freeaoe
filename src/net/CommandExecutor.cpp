@@ -152,7 +152,7 @@ CommandExecutor::Result CommandExecutor::move(const int playerId, const CommandM
     for (const Unit::Ptr &unit : units) {
         if (const Building::Ptr building = Building::fromUnit(unit)) {
             // Buildings get a gather point
-            building->waypoint = target;
+            building->setGatherPoint(target);
             moved++;
             continue;
         }
@@ -287,7 +287,8 @@ CommandExecutor::Result CommandExecutor::build(const int playerId, const Command
     }
     const MapPos position = map->snapPositionToGrid(MapPos(command.x * Constants::TILE_SIZE, command.y * Constants::TILE_SIZE), Size(data.Size));
 
-    // Only on explored ground, so placing can't be used to find things in the dark
+    // Only on ground the team sees right now: placing checks what stands
+    // there, so on fogged ground a refusal would tell where enemies built
     const int team = teamOfPlayer(playerId, m_vision.teamSize());
     const float px = position.x / Constants::TILE_SIZE;
     const float py = position.y / Constants::TILE_SIZE;
@@ -295,8 +296,12 @@ CommandExecutor::Result CommandExecutor::build(const int playerId, const Command
     const float halfY = std::max(0.5f, float(data.Size.y));
     for (int y = int(std::floor(py - halfY)); y <= int(std::ceil(py + halfY)) - 1; y++) {
         for (int x = int(std::floor(px - halfX)); x <= int(std::ceil(px + halfX)) - 1; x++) {
-            if (m_vision.tile(team, x, y) == TileVisibility::Unexplored) {
+            const TileVisibility visibility = m_vision.tile(team, x, y);
+            if (visibility == TileVisibility::Unexplored) {
                 return refuse(ResultCode::InvalidPosition, "the ground is not explored");
+            }
+            if (visibility != TileVisibility::Visible) {
+                return refuse(ResultCode::InvalidPosition, "the ground is not in sight");
             }
         }
     }

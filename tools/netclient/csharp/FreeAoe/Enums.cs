@@ -11,7 +11,7 @@ public enum ResultCode : byte
     /// <summary>Attacking or converting an ally.</summary>
     FriendlyTarget = 3,
     CantAfford = 4,
-    /// <summary>Outside the map, unexplored ground or a blocked spot.</summary>
+    /// <summary>Outside the map, ground the team doesn't see right now, or a blocked spot.</summary>
     InvalidPosition = 5,
     /// <summary>A type these units can't build, this building can't train, or that is not a building.</summary>
     InvalidType = 6,

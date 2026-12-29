@@ -228,7 +228,7 @@ Também há extensões úteis para qualquer coleção de objetos:
 | `Columns`, `Rows`, `Center`, `Contains(...)` | Tamanho do mapa. |
 | `VisibilityAt(...)`, `IsVisible(pos)`, `IsExplored(pos)`, `ExploredFraction` | O que o time vê ou já viu. |
 | `TileAt(x, y)` | Visibilidade e terreno do tile. O terreno é `null` enquanto o tile não foi explorado. |
-| `SpotsAround(centro, minRadius, maxRadius, awayFrom)` | Lugares explorados em anéis ao redor de um ponto: candidatos para `BuildAsync`. |
+| `SpotsAround(centro, minRadius, maxRadius, awayFrom)` | Lugares que o time está vendo agora, em anéis ao redor de um ponto: candidatos para `BuildAsync`. |
 
 ### Tipos conhecidos
 

@@ -237,10 +237,16 @@ void NetClient::handleDatagram(const uint8_t *data, const size_t size, const uin
         if (!welcome.read(payload)) {
             return;
         }
-        const bool reconnected = m_token != 0;
-        if (reconnected) {
-            // The server starts the reliable channel over when we come back
+        if (m_token != 0 && !m_reconnecting) {
+            // Repeated for a plain Hello (we knock twice while waiting): the
+            // server keeps its channel, so do we
+            m_lastHeard = now;
+            return;
+        }
+        if (m_reconnecting) {
+            // The server starts the reliable channel over for a Hello with our token
             m_channel.reset();
+            m_reconnecting = false;
             message("Reconnected");
         } else {
             std::cout << (observing() ? "Watching player " : "Joined as player ") << int(welcome.playerId) << " in team " << int(welcome.team)
@@ -254,6 +260,9 @@ void NetClient::handleDatagram(const uint8_t *data, const size_t size, const uin
 
     if (header->token != m_token || m_token == 0) {
         return;
+    }
+    if (m_reconnecting) {
+        return; // belongs to a channel one of us has dropped, wait for the Welcome
     }
     m_lastHeard = now;
 
@@ -433,6 +442,15 @@ void NetClient::attach(const std::shared_ptr<GameState> &state, Engine *engine)
     m_engine = engine;
     state->unitManager()->setSimulationEnabled(false);
     state->unitManager()->setCommandSink(this);
+
+    for (const TerrainMsg &terrain : m_pendingTerrain) {
+        applyTerrain(terrain);
+    }
+    m_pendingTerrain.clear();
+    if (m_terrainDirty) {
+        m_terrainDirty = false;
+        state->map()->updateMapData();
+    }
     if (observing()) {
         message("Watching player " + std::to_string(m_welcome.playerId) + " in team " + std::to_string(m_welcome.team) + ", you can't give orders");
     } else {
@@ -448,12 +466,20 @@ bool NetClient::update(const Time time)
     }
 
     receive(now);
-    sendPing(now);
 
-    // Lost the server: keep knocking with our token
-    if (now - m_lastHeard > LostAfterMs && now - m_lastHello >= 1000) {
-        m_lastHello = now;
-        sendHello();
+    // Lost the server: knock with our token until its Welcome comes (snapshots
+    // may come back before it, they don't count)
+    if (!m_reconnecting && now - m_lastHeard > LostAfterMs) {
+        m_reconnecting = true;
+        m_lastHello = 0;
+    }
+    if (m_reconnecting) {
+        if (now - m_lastHello >= 1000) {
+            m_lastHello = now;
+            sendHello();
+        }
+    } else {
+        sendPing(now);
     }
 
     bool updated = false;
@@ -472,13 +498,18 @@ bool NetClient::update(const Time time)
 
     glideUnits(now);
 
-    flush(now);
+    if (!m_reconnecting) {
+        flush(now);
+    }
     return updated;
 }
 
 void NetClient::applyTerrain(const TerrainMsg &terrain)
 {
     if (!m_state) {
+        // The first tiles come right after Start, while connect() still waits
+        // for it; the server sends them only once
+        m_pendingTerrain.push_back(terrain);
         return;
     }
     const MapPtr &map = m_state->map();

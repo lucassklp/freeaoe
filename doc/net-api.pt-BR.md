@@ -263,8 +263,18 @@ de outro endereço ou porta. O servidor então:
 3. reenvia WELCOME (com `running = 1`), START, se a partida já começou, e
    todo o terreno explorado.
 
-Se o servidor ficar 3 s em silêncio, faça o mesmo do lado do cliente: zere o
-canal e reenvie o HELLO com o token.
+Outros HELLO com o token, antes de o cliente mandar qualquer outra coisa, só
+recebem o WELCOME de novo: o servidor não recomeça duas vezes para a mesma
+reconexão, então um WELCOME atrasado não deixa os dois lados contando
+diferente.
+
+Do lado do cliente, se o servidor ficar 3 s em silêncio:
+1. mande um HELLO com o token a cada 1 s até chegar um WELCOME. Snapshots
+   podem voltar antes dele: eles não contam;
+2. enquanto isso, **não mande mais nada** (nem PING, ACK ou COMMAND) e ignore
+   as outras mensagens: elas são de um canal que um dos lados já descartou;
+3. quando o WELCOME chegar, zere o canal e siga. Um WELCOME que responde a um
+   HELLO **sem** token (enviado duas vezes ao entrar) não zera nada.
 
 ---
 
@@ -599,7 +609,8 @@ aparecem na coluna vão como `0`.
 **Validação.** Tudo é conferido no momento da execução:
 - todas as unidades do comando têm de ser suas e estar vivas;
 - o alvo tem de estar à vista do time;
-- BUILD só aceita terreno explorado;
+- BUILD só aceita terreno que o time está vendo agora (sob o fog, a resposta
+  revelaria o que foi construído ali);
 - os recursos só são cobrados se o comando for aceito.
 
 ---
@@ -627,7 +638,7 @@ aparecem na coluna vão como `0`.
 | 2 | `target_not_visible` | O alvo não está à vista do time. Isso impede sondar o fog com comandos. |
 | 3 | `friendly_target` | Atacar ou converter um aliado. |
 | 4 | `cant_afford` | Faltam recursos. |
-| 5 | `invalid_position` | Fora do mapa, terreno inexplorado ou lugar bloqueado. |
+| 5 | `invalid_position` | Fora do mapa, terreno fora da vista do time ou lugar bloqueado. |
 | 6 | `invalid_type` | Tipo que essas unidades não constroem ou esse prédio não treina; não é prédio; pesquisa desconhecida. |
 | 7 | `no_task` | As unidades não têm o que fazer com esse alvo. |
 | 8 | `not_running` | A partida não começou ou o jogador já foi derrotado. |

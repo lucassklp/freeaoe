@@ -86,6 +86,11 @@ private:
         uint32_t snapshotNumber = 0;
         bool alive = true;
         bool observer = false; // sees what player `playerId` sees, has no slot and gives no orders
+        // The channel was started over for a Hello with the token. Until the client
+        // sends something else (so it got the Welcome and started over too), more
+        // such Hellos only get the Welcome again: resetting again would leave the
+        // two sides counting differently if an earlier Welcome still arrives
+        bool rejoinPending = false;
 
         std::string addressString() const;
     };

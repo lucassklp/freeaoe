@@ -264,8 +264,18 @@ from another address or port. The server then:
 3. resends WELCOME (with `running = 1`), START if the match has already
    started, and all the explored terrain.
 
-If the server goes silent for 3 s, do the same on the client side: reset the
-channel and resend HELLO with the token.
+More HELLOs with the token before the client has sent anything else only get
+the WELCOME again: the server doesn't start over twice for the same
+reconnection, so a late WELCOME can't leave the two sides counting differently.
+
+On the client side, if the server goes silent for 3 s:
+1. send a HELLO with the token every 1 s until a WELCOME arrives. Snapshots
+   may come back before it: they don't count;
+2. meanwhile **send nothing else** (no PING, ACK or COMMAND) and ignore every
+   other message: they belong to a channel one of the two sides has dropped;
+3. when the WELCOME arrives, reset the channel and carry on. A WELCOME that
+   answers a HELLO **without** a token (sent twice while joining) doesn't
+   reset anything.
 
 ---
 
@@ -602,7 +612,8 @@ column are sent as `0`.
 **Validation.** Everything is checked at execution time:
 - every unit in the command must be yours and alive;
 - the target must be in the team's sight;
-- BUILD only accepts explored terrain;
+- BUILD only accepts ground the team sees right now (on fogged ground the
+  answer would reveal what was built there);
 - resources are only charged if the command is accepted.
 
 ---
@@ -630,7 +641,7 @@ column are sent as `0`.
 | 2 | `target_not_visible` | The target is not in the team's sight. This prevents probing the fog with commands. |
 | 3 | `friendly_target` | Attacking or converting an ally. |
 | 4 | `cant_afford` | Not enough resources. |
-| 5 | `invalid_position` | Outside the map, unexplored terrain or blocked spot. |
+| 5 | `invalid_position` | Outside the map, ground not in the team's sight, or blocked spot. |
 | 6 | `invalid_type` | A type these units don't build or this building doesn't train; not a building; unknown research. |
 | 7 | `no_task` | The units have nothing to do with this target. |
 | 8 | `not_running` | The match hasn't started or the player has already been defeated. |

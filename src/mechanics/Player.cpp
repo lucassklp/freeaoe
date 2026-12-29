@@ -202,7 +202,9 @@ void Player::applyTechEffectCommand(const genie::EffectCommand &effect)
         civilization.enableUnit(effect.TargetUnit);
         break;
     case genie::EffectCommand::UpgradeUnit: {
-        uint16_t fromUnitID = effect.TargetUnit;
+        // After an earlier in-place upgrade the buildings still have the
+        // first id (e. g. watch tower -> guard tower -> keep all stay 79)
+        const uint16_t fromUnitID = civilization.inPlaceId(effect.TargetUnit);
         const genie::Unit &toUnitData = civilization.unitData(effect.UnitClassID);
         if (toUnitData.Class == genie::Unit::InvalidClass) {
             return;

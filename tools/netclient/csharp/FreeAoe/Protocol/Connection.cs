@@ -168,12 +168,15 @@ internal sealed class Connection : IDisposable
                 if (!welcomed && now - m_lastHello >= HelloInterval) {
                     m_lastHello = now;
                     SendHello();
-                } else if (welcomed && now - m_lastHeard > LostAfter && now - m_lastHello >= ReconnectInterval) {
-                    // Lost the server: knock again with our token to get our slot back
+                } else if (welcomed && (m_reconnecting || now - m_lastHeard > LostAfter) && now - m_lastHello >= ReconnectInterval) {
+                    // Lost the server: knock with our token until its Welcome comes back
+                    // (snapshots may come back before it, they don't count)
                     m_lastHello = now;
                     SendHello();
                 }
-                if (Token != 0) {
+                // While reconnecting the server has a new channel and we the old one:
+                // send nothing else until the Welcome, or it would start over again
+                if (Token != 0 && !m_reconnecting) {
                     if (now - m_lastPing >= PingInterval) {
                         m_lastPing = now;
                         Send(m_channel.BuildUnreliable(MsgType.Ping, Token, new ByteWriter().U32(NowMs).ToArray()));
@@ -238,8 +241,8 @@ internal sealed class Connection : IDisposable
                 m_lastHeard = Now;
                 break;
             default:
-                if (header.Token != Token || Token == 0) {
-                    return;
+                if (header.Token != Token || Token == 0 || m_reconnecting) {
+                    return; // (reconnecting: belongs to a channel one side has dropped)
                 }
                 m_lastHeard = Now;
                 m_channel.OnHeader(header.Ack, header.AckBits);

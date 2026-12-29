@@ -810,8 +810,9 @@ std::vector<MapPos> ActionMove::findPath(MapPos start, MapPos end, int coarsenes
                     continue;
                 }
 
-                // We already came from there
-                if (nx == parent.x + parent.dx && ny == parent.y + parent.dy) {
+                // We already came from there: dx/dy is the step that led to
+                // the parent, so the cell behind it is parent - d
+                if (nx == parent.x - parent.dx && ny == parent.y - parent.dy) {
                     continue;
                 }
 

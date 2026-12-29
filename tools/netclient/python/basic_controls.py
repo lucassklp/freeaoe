@@ -97,7 +97,7 @@ def main():
         say(f"move: {result.code_name}")
         time.sleep(1.5)
 
-        # 4. Build a house. Placing can fail (blocked, unexplored, too little wood):
+        # 4. Build a house. Placing can fail (blocked, not in sight, too little wood):
         #    the result says why, so try the next spot.
         snapshot = client.state()
         say(f"we have {snapshot.wood:.0f} wood, population {snapshot.pop_used:.0f}/{snapshot.pop_cap:.0f}")

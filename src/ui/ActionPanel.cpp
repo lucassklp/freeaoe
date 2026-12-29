@@ -411,16 +411,12 @@ void ActionPanel::updateButtons()
             break;
         }
         case genie::ActionType::Build: {
-            // Civilian buildings -> "next" goes to the military ones, and back
-            InterfaceButton nextButton;
-            nextButton.action = Command::NextPage;
-            nextButton.index = 14;
-            nextButton.interfacePage = genie::Unit::BuildingsInterface;
-            currentButtons.push_back(nextButton);
-
+            // Both building pages go back to the villager's main commands
             InterfaceButton backButton;
             backButton.action = Command::PreviousPage;
             backButton.index = 14;
+            backButton.interfacePage = genie::Unit::BuildingsInterface;
+            currentButtons.push_back(backButton);
             backButton.interfacePage = genie::Unit::MilitaryBuildingsInterface;
             currentButtons.push_back(backButton);
 
@@ -714,17 +710,8 @@ void ActionPanel::handleButtonClick(const ActionPanel::InterfaceButton &button)
         case Command::BuildCivilian:
             m_currentPage = genie::Unit::BuildingsInterface;
             break;
-        case Command::NextPage:
-            if (m_currentPage == genie::Unit::BuildingsInterface) {
-                m_currentPage = genie::Unit::MilitaryBuildingsInterface;
-            }
-            break;
         case Command::PreviousPage:
-            if (m_currentPage == genie::Unit::MilitaryBuildingsInterface) {
-                m_currentPage = genie::Unit::BuildingsInterface;
-            } else {
-                m_currentPage = 0;
-            }
+            m_currentPage = 0;
             break;
         case Command::Stop:
             if (m_unitManager->commandSink()) {

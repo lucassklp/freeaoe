@@ -250,6 +250,9 @@ void GameState::updateTeamResult()
 
 void GameState::moveCameraTo(const MapPos &newTarget)
 {
+    if (!renderTarget_) {
+        return; // no window (tests)
+    }
     renderTarget_->camera()->setTargetPosition(newTarget);
 }
 

@@ -570,14 +570,18 @@ void Building::finalizeUnit() noexcept
         return;
     }
 
-    waypoint = findSpawnPosition(*m_currentProduct->unit);
+    const MapPos spawnPosition = findSpawnPosition(*m_currentProduct->unit);
 
     Unit::Ptr unit = UnitFactory::Inst().createUnit(m_currentProduct->unit->ID, owner, m_unitManager);
     if (!unit) {
         WARN << "Failed to finalize unit";
         return;
     }
-    m_unitManager.add(unit, waypoint);
+    m_unitManager.add(unit, spawnPosition);
+
+    if (m_hasGatherPoint && unit->data()->Speed > 0.f) {
+        m_unitManager.moveUnitTo(unit, m_gatherPoint);
+    }
 
     Player::Ptr player = unit->player().lock();
     if (player) {

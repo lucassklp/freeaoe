@@ -704,17 +704,20 @@ class AoeClient:
                 if not self._welcome.is_set() and now - self._last_hello >= self.HELLO_INTERVAL:
                     self._last_hello = now
                     self._hello()
-                elif self._welcome.is_set() and self._last_heard and now - self._last_heard > 3.0 \
+                elif self._welcome.is_set() and (self._reconnecting or (self._last_heard and now - self._last_heard > 3.0)) \
                         and now - self._last_hello >= 1.0:
-                    # Lost the server, knock again with our token to get our slot back
+                    # Lost the server, knock with our token until its Welcome comes back
+                    # (snapshots may come back before it, they don't count)
                     self._last_hello = now
                     self._reconnecting = True
                     self._hello()
-                if self.token and now - self._last_ping >= self.PING_INTERVAL:
+                # While reconnecting the server has a new channel and we the old one:
+                # send nothing else until the Welcome, or it would start over again
+                if self.token and not self._reconnecting and now - self._last_ping >= self.PING_INTERVAL:
                     self._last_ping = now
                     ping = struct.pack("<I", int(now * 1000) & 0xFFFFFFFF)
                     self._send(self.channel.build_unreliable(MsgType.PING, self.token, ping))
-                if self.token:
+                if self.token and not self._reconnecting:
                     for datagram in self.channel.collect_outgoing(self.token, now):
                         self._send(datagram)
                     if self.channel.needs_ack:
@@ -760,8 +763,8 @@ class AoeClient:
                 self._last_heard = time.monotonic()
                 self._welcome.set()
                 return
-            if token != self.token or not self.token:
-                return
+            if token != self.token or not self.token or self._reconnecting:
+                return  # (reconnecting: belongs to a channel one side has dropped)
             self._last_heard = time.monotonic()
             self.channel.on_header(ack, ack_bits)
 

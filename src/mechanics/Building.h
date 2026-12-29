@@ -53,11 +53,17 @@ struct Building : public Unit
 
     void setPosition(const MapPos &pos, const bool initial = false) override;
 
-    MapPos waypoint;
+    /// Where the trained units walk to after they come out
+    void setGatherPoint(const MapPos &pos) noexcept { m_gatherPoint = pos; m_hasGatherPoint = true; }
+    bool hasGatherPoint() const noexcept { return m_hasGatherPoint; }
+    const MapPos &gatherPoint() const noexcept { return m_gatherPoint; }
 
     static bool canPlace(const MapPos &pos, const MapPtr &map, const genie::Unit *data);
 
 private:
+    MapPos m_gatherPoint;
+    bool m_hasGatherPoint = false;
+
     /// The "building X built" techs (needed for the ages etc.), only once it is done
     void applyBuildingTechs() noexcept;
 

@@ -5,10 +5,12 @@
 //   net-test <game path>     everything
 
 #include "actions/ActionConvert.h"
+#include "actions/ActionMove.h"
 #include "core/Constants.h"
 #include "core/Logger.h"
 #include "debug/GeneratedMapGame.h"
 #include "global/Config.h"
+#include "mechanics/Building.h"
 #include "mechanics/GameState.h"
 #include "mechanics/Map.h"
 #include "mechanics/Player.h"
@@ -17,12 +19,15 @@
 #include "mechanics/UnitManager.h"
 #include "net/CommandExecutor.h"
 #include "net/NetChannel.h"
+#include "net/NetClient.h"
 #include "net/NetProtocol.h"
+#include "net/NetServer.h"
 #include "net/SnapshotBuilder.h"
 #include "resource/AssetManager.h"
 #include "resource/DataManager.h"
 #include "resource/LanguageManager.h"
 
+#include <genie/dat/TechageEffect.h>
 #include <genie/util/Logger.h>
 
 #include <algorithm>
@@ -30,6 +35,13 @@
 #include <filesystem>
 #include <iostream>
 #include <random>
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <functional>
+#include <thread>
+
+#include <SFML/Network/UdpSocket.hpp>
 
 using namespace net;
 
@@ -277,6 +289,11 @@ enum : int {
     Monk = 125,
     Militia = 74,
     TownCenter = 109,
+    House = 70,
+    Barracks = 12,
+    WatchTower = 79,
+    GuardTower = 234,
+    Keep = 235,
     Grass = 0,
 };
 
@@ -474,6 +491,394 @@ static void testGame()
     CHECK_CODE(executor.execute(3, moveMilitia, 17400), ResultCode::NotRunning);
 }
 
+/// Each one for a bug found in review
+static void testFixes()
+{
+    // BUILD on fogged ground: refused the same way whether or not an enemy
+    // built there since, so it can't be used to look under the fog
+    {
+        World world = makeWorld();
+        REQUIRE(world.state, return);
+        GameState &state = *world.state;
+        TeamVision vision(state, 2);
+        CommandExecutor executor(state, vision);
+
+        for (int y = 36; y <= 44; y++) {
+            for (int x = 26; x <= 34; x++) {
+                world.players[1]->visibility->addUnitLookingAt(x, y);
+                world.players[1]->visibility->removeUnitLookingAt(x, y);
+            }
+        }
+        CHECK(vision.tile(1, 30, 40) == TileVisibility::Explored);
+
+        CommandMsg build = command(CommandType::Build, { world.villager1 });
+        build.typeId = House;
+        build.x = 30; build.y = 40;
+        const CommandExecutor::Result empty = executor.execute(1, build, 1000);
+        spawn(state, world.players[3], House, 30, 40);
+        const CommandExecutor::Result occupied = executor.execute(1, build, 1000);
+        CHECK_CODE(empty, ResultCode::InvalidPosition);
+        CHECK(empty.code == occupied.code && empty.detail == occupied.detail);
+    }
+
+    // Conversion: walking after a target that ran away starts it over
+    {
+        World world = makeWorld();
+        REQUIRE(world.state, return);
+        GameState &state = *world.state;
+        const Unit::Ptr monk = spawn(state, world.players[1], Monk, 10, 30);
+        const Unit::Ptr scout = spawn(state, world.players[3], Militia, 12, 30);
+        REQUIRE(monk && scout, return);
+        const MapPos near(12 * Constants::TILE_SIZE, 30 * Constants::TILE_SIZE);
+        const MapPos far(40 * Constants::TILE_SIZE, 30 * Constants::TILE_SIZE);
+
+        Task task;
+        task.target = scout;
+        ActionConvert convert(monk, task);
+        convert.update(1000);  // in range: starts converting
+        scout->setPosition(far);
+        convert.update(1100);  // out of range: follows
+        scout->setPosition(near);
+        convert.update(13000); // back in range 12 s later: starts over
+        convert.update(13050);
+        CHECK(scout->playerId() == 3);
+        for (Time time = 13100; time <= 24000 && scout->playerId() == 3; time += 50) {
+            convert.update(time);
+        }
+        CHECK(scout->playerId() == 1); // still converts, after up to 10 s
+    }
+
+    // A building's gather point (MOVE on it): trained units walk there
+    {
+        World world = makeWorld();
+        REQUIRE(world.state, return);
+        GameState &state = *world.state;
+        TeamVision vision(state, 2);
+        CommandExecutor executor(state, vision);
+        world.players[1]->setAvailableResource(genie::ResourceType::PopulationHeadroom, 50);
+
+        const Unit::Ptr barracks = spawn(state, world.players[1], Barracks, 10, 14);
+        REQUIRE(barracks, return);
+        barracks->setCreationProgress(barracks->data()->Creatable.TrainTime);
+
+        CommandMsg gather = command(CommandType::Move, { barracks });
+        gather.x = 18; gather.y = 14;
+        CHECK_CODE(executor.execute(1, gather, 1000), ResultCode::Ok);
+        CommandMsg train = command(CommandType::Train, {}, barracks);
+        train.typeId = Militia;
+        train.count = 1;
+        CHECK_CODE(executor.execute(1, train, 1000), ResultCode::Ok);
+
+        const MapPos gatherPoint(18 * Constants::TILE_SIZE, 14 * Constants::TILE_SIZE);
+        Unit::Ptr trained;
+        for (Time time = 1000; time < 120000; time += 100) {
+            state.update(time);
+            for (const Unit::Ptr &unit : state.unitManager()->units()) {
+                if (unit->playerId() == 1 && unit->data()->ID == Militia) {
+                    trained = unit;
+                }
+            }
+            if (trained && trained->position().distance(gatherPoint) < Constants::TILE_SIZE * 1.5f) {
+                break;
+            }
+        }
+        CHECK(trained != nullptr);
+        CHECK(trained && trained->position().distance(gatherPoint) < Constants::TILE_SIZE * 1.5f);
+    }
+
+    // Pathfinding on open ground: a straight line, no zigzag
+    {
+        World world = makeWorld();
+        REQUIRE(world.state, return);
+        GameState &state = *world.state;
+        const Unit::Ptr walker = spawn(state, world.players[1], Villager, 10, 40);
+        REQUIRE(walker, return);
+        const std::shared_ptr<ActionMove> move = ActionMove::moveUnitTo(walker, MapPos(30 * Constants::TILE_SIZE, 40 * Constants::TILE_SIZE));
+        for (int i = 0; i < 20 && move->path().empty(); i++) {
+            move->update(1000 + i * 10);
+        }
+        CHECK(move->path().size() > 2);
+        // A zigzag changes rows at almost every step
+        int rowChanges = 0;
+        for (size_t i = 1; i < move->path().size(); i++) {
+            if (std::abs(move->path()[i].y - move->path()[i - 1].y) > 1.f) {
+                rowChanges++;
+            }
+        }
+        if (rowChanges > 4) { std::cerr << "path changes rows " << rowChanges << " times in " << move->path().size() << " points" << std::endl; }
+        CHECK(rowChanges <= 4);
+    }
+
+    // Chained building upgrades (watch tower -> guard tower -> keep): the
+    // towers keep their id, the second upgrade still has to reach them
+    {
+        World world = makeWorld();
+        REQUIRE(world.state, return);
+        GameState &state = *world.state;
+        const Player::Ptr &player = world.players[1];
+        const Unit::Ptr tower = spawn(state, player, WatchTower, 40, 40);
+        REQUIRE(tower, return);
+        const float keepHp = player->civilization.unitData(Keep).HitPoints;
+        CHECK(keepHp != player->civilization.unitData(GuardTower).HitPoints);
+
+        genie::EffectCommand upgrade;
+        upgrade.Type = genie::EffectCommand::UpgradeUnit;
+        upgrade.TargetUnit = WatchTower;
+        upgrade.UnitClassID = GuardTower;
+        player->applyTechEffectCommand(upgrade);
+        upgrade.TargetUnit = GuardTower;
+        upgrade.UnitClassID = Keep;
+        player->applyTechEffectCommand(upgrade);
+
+        CHECK(tower->data()->ID == WatchTower);
+        CHECK(tower->data()->HitPoints == keepHp);
+    }
+}
+
+namespace {
+
+uint64_t nowMs()
+{
+    static const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()) + 1000;
+}
+
+/// Sits between one client and the server, to lose, hold back or repeat datagrams
+struct Proxy {
+    enum class Action { Forward, Drop, ForwardAndRepeatLater };
+    /// Asked for every datagram; toClient is the direction
+    std::function<Action(bool toClient, MsgType type, uint64_t now)> filter;
+
+    sf::UdpSocket front; // the client talks to this
+    sf::UdpSocket back;  // this talks to the server
+    sf::IpAddress client;
+    unsigned short clientPort = 0;
+    unsigned short serverPort = 0;
+    std::deque<std::pair<uint64_t, std::vector<uint8_t>>> later; // to the client
+
+    bool open(const unsigned short serverPort_)
+    {
+        serverPort = serverPort_;
+        if (front.bind(sf::Socket::AnyPort) != sf::Socket::Done || back.bind(sf::Socket::AnyPort) != sf::Socket::Done) {
+            return false;
+        }
+        front.setBlocking(false);
+        back.setBlocking(false);
+        return true;
+    }
+
+    Action decide(const bool toClient, const std::array<uint8_t, 2048> &data, const size_t size, const uint64_t now)
+    {
+        if (!filter || size < 6) {
+            return Action::Forward;
+        }
+        return filter(toClient, MsgType(data[5]), now);
+    }
+
+    void pump(const uint64_t now)
+    {
+        std::array<uint8_t, 2048> data;
+        std::size_t size = 0;
+        sf::IpAddress from;
+        unsigned short port = 0;
+        while (front.receive(data.data(), data.size(), size, from, port) == sf::Socket::Done) {
+            client = from;
+            clientPort = port;
+            if (decide(false, data, size, now) != Action::Drop) {
+                back.send(data.data(), size, sf::IpAddress::LocalHost, serverPort);
+            }
+        }
+        while (back.receive(data.data(), data.size(), size, from, port) == sf::Socket::Done) {
+            const Action action = decide(true, data, size, now);
+            if (action == Action::Drop || !clientPort) {
+                continue;
+            }
+            front.send(data.data(), size, client, clientPort);
+            if (action == Action::ForwardAndRepeatLater) {
+                later.emplace_back(now + 300, std::vector<uint8_t>(data.begin(), data.begin() + long(size)));
+            }
+        }
+        while (!later.empty() && later.front().first <= now) {
+            front.send(later.front().second.data(), later.front().second.size(), client, clientPort);
+            later.pop_front();
+        }
+    }
+};
+
+/// 1v1 on a small empty map, with a patch of other terrain next to player 1
+std::shared_ptr<GameState> makeNetWorld(const int patchTerrain)
+{
+    std::shared_ptr<GameState> state = std::make_shared<GameState>(nullptr);
+    state->setSetupOverride([patchTerrain](GameState &s) {
+        s.map()->setupEmpty(40, 40, Grass);
+        for (int y = 6; y <= 7; y++) {
+            for (int x = 7; x <= 8; x++) {
+                s.map()->getTileAt(x, y).terrainId = patchTerrain;
+            }
+        }
+        std::vector<Player::Ptr> players;
+        players.push_back(std::make_shared<Player>(UnitManager::GaiaID, 0, s.map()));
+        for (int i = 1; i <= 2; i++) {
+            players.push_back(std::make_shared<Player>(i, 1, s.map(), GameState::defaultStartingResources[GameType::Default]));
+        }
+        players[1]->setDiplomaticStance(2, Player::Enemy);
+        players[2]->setDiplomaticStance(1, Player::Enemy);
+        s.setPlayers(players, players[1]);
+        spawn(s, players[1], Villager, 5, 5);
+        spawn(s, players[2], Villager, 34, 34);
+    });
+    return state;
+}
+
+Unit::Ptr firstUnitOf(GameState &state, const int playerId)
+{
+    for (const Unit::Ptr &unit : state.unitManager()->units()) {
+        if (unit->playerId() == playerId) {
+            return unit;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+/// Server and clients over real UDP on localhost, with a proxy in front of
+/// player 1 that loses and repeats datagrams
+static void testNetwork()
+{
+    const int patchTerrain = 1;
+    const unsigned short port = uint16_t(40000 + (std::random_device()() % 20000));
+
+    NetServer::Options options;
+    options.port = port;
+    options.teamSize = 1;
+    options.logDir = (std::filesystem::temp_directory_path() / "freeaoe-net-test").string();
+    NetServer server(options);
+    REQUIRE(server.open(), return);
+    const std::shared_ptr<GameState> serverState = makeNetWorld(patchTerrain);
+    server.prepare(*serverState);
+    REQUIRE(serverState->init(), return);
+    server.attach(serverState, nullptr);
+
+    Proxy proxy;
+    REQUIRE(proxy.open(port), return);
+
+    // 1. A late, repeated Welcome while in the lobby must not reset the channel
+    //    (the server keeps its own), or the client never gets Start
+    bool repeated = false;
+    proxy.filter = [&](const bool toClient, const MsgType type, uint64_t) {
+        if (toClient && type == MsgType::Welcome && !repeated) {
+            repeated = true;
+            return Proxy::Action::ForwardAndRepeatLater;
+        }
+        return Proxy::Action::Forward;
+    };
+
+    NetClient::Options clientOptions;
+    clientOptions.port = proxy.front.getLocalPort();
+    clientOptions.name = "One";
+    clientOptions.team = 1;
+    NetClient client1(clientOptions);
+    clientOptions.port = port;
+    clientOptions.name = "Two";
+    clientOptions.team = 2;
+    NetClient client2(clientOptions);
+
+    // Both clients wait in connect(), the server and the proxy run meanwhile
+    std::atomic<bool> pumping(true);
+    std::atomic<bool> connected(false);
+    std::thread pump([&]() {
+        const uint64_t deadline = nowMs() + 20000;
+        while (pumping) {
+            server.update(Time(nowMs()));
+            proxy.pump(nowMs());
+            if (nowMs() > deadline && !connected) {
+                std::cerr << "FAIL " << __FILE__ << ":" << __LINE__ << ": the clients never got Start" << std::endl;
+                std::_Exit(1);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    std::thread second([&]() {
+        // After the repeated Welcome has reached player 1
+        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        client2.connect();
+    });
+    const bool joined = client1.connect();
+    second.join();
+    connected = true;
+    pumping = false;
+    pump.join();
+    CHECK(joined && repeated);
+    if (!joined) {
+        return;
+    }
+
+    const std::shared_ptr<GameState> state1 = std::make_shared<GameState>(nullptr);
+    const std::shared_ptr<GameState> state2 = std::make_shared<GameState>(nullptr);
+    client1.prepare(*state1);
+    client2.prepare(*state2);
+    REQUIRE(state1->init() && state2->init(), return);
+    client1.attach(state1, nullptr);
+    client2.attach(state2, nullptr);
+
+    auto run = [&](const uint64_t ms) {
+        const uint64_t end = nowMs() + ms;
+        while (nowMs() < end) {
+            const Time now = Time(nowMs());
+            server.update(now);
+            if (server.runSimulation()) {
+                serverState->update(now);
+            }
+            proxy.pump(nowMs());
+            client1.update(now);
+            client2.update(now);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    run(1000);
+
+    // 2. The terrain that came together with Start
+    CHECK(state1->map()->getTileAt(7, 6).terrainId == patchTerrain);
+
+    // 3. Reconnecting when the server's first Welcome gets lost: until a
+    //    Welcome comes the client keeps knocking, then both sides start over
+    // An order first, so our reliable channel is not at its start anymore
+    {
+        const Unit::Ptr shown = firstUnitOf(*state1, 1);
+        REQUIRE(shown, return);
+        client1.move({ shown }, MapPos(8 * Constants::TILE_SIZE, 5 * Constants::TILE_SIZE));
+        run(1500);
+    }
+    state1->map()->getTileAt(7, 6).terrainId = Grass; // the server sends it again on reconnection
+    const uint64_t outageEnd = nowMs() + 4000;
+    bool welcomeLost = false;
+    proxy.filter = [&](const bool toClient, const MsgType type, const uint64_t now) {
+        // The client's Hello gets through first, the way back opens later: the
+        // Welcome is lost, and snapshots come back before the next one
+        if (!toClient) {
+            return now < outageEnd ? Proxy::Action::Drop : Proxy::Action::Forward;
+        }
+        if (now < outageEnd + 1500) {
+            welcomeLost = welcomeLost || (now >= outageEnd && type == MsgType::Welcome);
+            return Proxy::Action::Drop;
+        }
+        return Proxy::Action::Forward;
+    };
+    run(7000);
+    CHECK(welcomeLost);
+    CHECK(state1->map()->getTileAt(7, 6).terrainId == patchTerrain); // reliable traffic from the server again
+
+    // And orders get through again
+    const Unit::Ptr villager = firstUnitOf(*serverState, 1);
+    const Unit::Ptr shown = firstUnitOf(*state1, 1);
+    REQUIRE(villager && shown, return);
+    const MapPos before = villager->position();
+    client1.move({ shown }, MapPos(15 * Constants::TILE_SIZE, 5 * Constants::TILE_SIZE));
+    run(3000);
+    CHECK(villager->position().distance(before) > Constants::TILE_SIZE);
+}
+
 static void testHalves()
 {
     for (int teamSize = 1; teamSize <= 4; teamSize++) {
@@ -554,6 +959,10 @@ int main(int argc, char *argv[])
 
         std::cout << "game" << std::endl;
         testGame();
+        std::cout << "review fixes" << std::endl;
+        testFixes();
+        std::cout << "network" << std::endl;
+        testNetwork();
         std::cout << "team halves" << std::endl;
         testHalves();
     } else {
