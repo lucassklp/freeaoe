@@ -199,6 +199,11 @@ void Unit::setPlayer(const std::shared_ptr<Player> &newPlayer)
     for (const Annex &annex : annexes) {
         annex.unit->setPlayer(newPlayer);
     }
+
+    // Gates let their owner through, and the grid keeps who that is
+    if (const MapPtr map = this->map()) {
+        map->refreshObstacle(*this);
+    }
 }
 
 ScreenRect Unit::screenRect() const noexcept
@@ -212,9 +217,9 @@ ScreenRect Unit::screenRect() const noexcept
         }
         annexRect = annexRect + annex.offset.toScreen();
         if (ret.isEmpty()) {
-            ret = annex.unit->screenRect();
+            ret = annexRect;
         } else {
-            ret += annex.unit->screenRect();
+            ret += annexRect;
         }
     }
 
@@ -233,6 +238,30 @@ bool Unit::containsCursorPos(const ScreenPos &pos) const noexcept
         }
     }
     return false;
+}
+
+Unit::CursorHit Unit::cursorHit(const ScreenPos &pos) const noexcept
+{
+    if (!isAlive()) {
+        return CursorHit::None;
+    }
+    if (containsCursorPos(pos)) {
+        return CursorHit::OnPixels;
+    }
+    if (m_data->Speed <= 0.f) {
+        return CursorHit::None; // buildings, trees, mines: big enough
+    }
+    // Where the current frame is drawn, and a little around it
+    const float margin = 3.f;
+    ScreenRect rect = m_renderer->rect();
+    if (rect.isEmpty()) {
+        return CursorHit::None;
+    }
+    rect.x -= margin;
+    rect.y -= margin;
+    rect.width += 2.f * margin;
+    rect.height += 2.f * margin;
+    return rect.contains(pos) ? CursorHit::Near : CursorHit::None;
 }
 
 void Unit::setCreationProgress(float progress) noexcept
@@ -334,6 +363,22 @@ void Unit::onDamageTaken()
 void Unit::kill() noexcept
 {
     m_damageTaken = data()->HitPoints;
+
+    // Takes no room any more, and neither do the parts (e. g. the door of a
+    // gate), which are on the map too but not drawn
+    const MapPtr map = this->map();
+    if (map) {
+        map->removeObstacle(id);
+    }
+    for (Annex &annex : annexes) {
+        if (!annex.unit) {
+            continue;
+        }
+        annex.unit->m_damageTaken = annex.unit->data()->HitPoints;
+        if (map) {
+            map->removeObstacle(annex.unit->id);
+        }
+    }
 
     m_renderer->setPlaySounds(true);
     m_renderer->setSprite(m_data->DyingGraphic);
@@ -506,6 +551,11 @@ void Unit::setUnitData(const genie::Unit &data_) noexcept
         }
         actions.m_autoTargetTasks.add(task);
     }
+
+    // A new size or obstruction (an upgrade, a gate door opening) changes what it blocks
+    if (const MapPtr map = this->map()) {
+        map->refreshObstacle(*this);
+    }
 }
 
 bool Unit::canMatchGenieUnitID(const int otherID) const
@@ -584,6 +634,11 @@ void Unit::forEachVisibleTile(const std::function<void (const int, const int)> &
             }
         }
     }
+}
+
+bool Unit::wasKilled() const noexcept
+{
+    return m_data && m_data->HitPoints > 0 && m_damageTaken >= m_data->HitPoints;
 }
 
 float Unit::hitpointsLeft() const noexcept

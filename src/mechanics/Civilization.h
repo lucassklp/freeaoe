@@ -28,6 +28,7 @@ public:
     const std::vector<const genie::Tech *> &researchAvailableAt(int16_t creator) const;
 
     const genie::Unit &unitData(uint32_t id) const;
+    size_t unitCount() const noexcept { return m_unitsData.size(); }
     const genie::Tech &tech(const uint16_t id) const;
     const std::unordered_map<uint16_t, genie::Tech> &availableTechs() const { return m_techs; }
 

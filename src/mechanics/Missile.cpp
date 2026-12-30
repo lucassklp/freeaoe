@@ -154,7 +154,7 @@ bool Missile::update(Time time) noexcept
     const float elapsed = time - m_previousUpdateTime;
     m_previousUpdateTime = time;
 
-    float movement = elapsed * m_data.Speed * 0.15;
+    float movement = elapsed * m_data.Speed * Constants::SPEED_TO_MAP_UNITS_PER_MS;
     m_distanceLeft -= movement;
 
     MapPos newPos = position();

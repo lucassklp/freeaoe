@@ -56,6 +56,7 @@ public:
         Watch,
         WindowScale,
         WindowPos,
+        PathThreads,
 
         OptionsCount,
         SignalCount = OptionsCount

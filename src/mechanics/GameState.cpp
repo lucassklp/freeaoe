@@ -144,8 +144,14 @@ bool GameState::init()
     }
 
     map_->updateMapData();
+    preparePathfinding();
 
     return true;
+}
+
+void GameState::preparePathfinding()
+{
+    m_unitManager->preparePathfinding();
 }
 
 bool GameState::update(Time time)

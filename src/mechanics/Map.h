@@ -25,6 +25,7 @@
 
 #include "MapTile.h"
 #include "core/Constants.h"
+#include "mechanics/pathfinding/PassabilityGrid.h"
 #include "core/SignalEmitter.h"
 #include "core/Utility.h"
 #include "core/Types.h"
@@ -139,8 +140,19 @@ public:
         return position.x >= 0 && position.y >= 0 && position.x < pixelWidth() && position.y < pixelHeight();
     }
 
+    /// Where the solid things are, for pathfinding
+    const pathfinding::PassabilityGrid &passability() const noexcept { return m_passability; }
+    /// What has died takes up no room any more, even while something still holds on to it
+    void removeObstacle(const size_t entityId) noexcept { m_passability.remove(entityId); }
+    /// Puts what a unit on the map blocks in again, after its owner or its data changed
+    void refreshObstacle(const Unit &unit) noexcept;
+
+    /// A copy of what the pathfinding needs, shared until something changes
+    pathfinding::MapSnapshot pathfindingSnapshot() const noexcept;
+
     [[nodiscard]] MapPos snapPositionToGrid(const MapPos &position, const Size unitSize) noexcept; // how big is size? does it fit in a register, or should it be passed by reference? noone knows...
 private:
+    bool removeEntityFromTile(const unsigned int index, const size_t entityId) noexcept;
     void updateTileBlend(int tileX, int tileY) noexcept;
     void updateTileSlopes(int tileX, int tileY) noexcept;
 
@@ -158,6 +170,12 @@ private:
     MapTileArray tiles_;
 
     std::vector<std::vector<std::weak_ptr<Entity>>> m_tileUnits;
+
+    pathfinding::PassabilityGrid m_passability;
+    uint64_t m_terrainVersion = 1;
+    mutable uint64_t m_terrainSnapshotVersion = 0;
+    mutable std::shared_ptr<const std::vector<uint16_t>> m_terrainSnapshot;
+    mutable std::shared_ptr<const pathfinding::ObstacleCells> m_cellsSnapshot;
 
     std::array<std::array<uint8_t, 8>, 8> m_blendmodeTable;
 

@@ -26,6 +26,9 @@
 #include "mechanics/UnitManager.h"
 #include "mechanics/MapTile.h"
 #include "mechanics/Map.h"
+#include "mechanics/pathfinding/FlowField.h"
+#include "mechanics/pathfinding/GridAStar.h"
+#include "mechanics/pathfinding/PathfindingService.h"
 #include "resource/DataManager.h"
 
 #include <genie/Types.h>
@@ -54,62 +57,36 @@
 std::vector<MapPos> ActionMove::testedPoints;
 #endif
 
-struct SimplePathPoint {
-    SimplePathPoint(const int x_, const int y_) : x(x_), y(y_) {}
-    int x = 0;
-    int y = 0;
+// How far (in pixels) from where a search starts other units are obstacles,
+// by the time we get further they have moved
+static const float SEARCH_UNIT_RANGE = 3 * Constants::TILE_SIZE_F;
 
-    bool operator==(const SimplePathPoint &other) const noexcept {
-        return x == other.x || y == other.y;
-    }
-};
+/// How close a unit we go to has to be to walk straight at it
+static const float CHASE_RANGE = 6 * Constants::TILE_SIZE_F;
 
-namespace { // anonymous namespace, don't export this
-struct PathPoint {
-    PathPoint() = default;
+// How far (in tiles) a search for a way around something in the way goes
+static const int LOCAL_SEARCH_TILES = 3;
 
-    int8_t dx = 0;
-    int8_t dy = 0;
+// Points a search may expand before giving up: the whole way, or just
+// around something in the way
+static const size_t GLOBAL_SEARCH_NODES = 60000;
+static const size_t LOCAL_SEARCH_NODES = 2000;
 
-    PathPoint(int64_t _x, int64_t _y) : x(_x), y(_y) {}
+// Updates between asking for a path and taking it
+static const uint64_t PATH_LATENCY = 2;
 
-    int32_t x = 0;
-    int32_t y = 0;
-    float pathLength = 0;
-    float distance = 0;
+// Milliseconds to wait for units in the way to move on before going around
+// them, between tries to go around, and before giving up
+static const Time UNITS_WAIT_TIME = 300;
+static const Time UNITS_RETRY_TIME = 500;
+static const Time UNITS_GIVE_UP_TIME = 15000;
+// Still in the way after this long: look for a whole new way, seeing them
+static const Time UNITS_REPATH_TIME = 1500;
 
-    bool operator==(const PathPoint &other) const noexcept DUMB_CLANG_IT_IS_USED {
-        return x == other.x && y == other.y;
-    }
-    bool operator!=(const PathPoint &other) const noexcept {
-        return x != other.x || y != other.y;
-    }
-    bool operator<(const PathPoint &other) const noexcept DUMB_CLANG_IT_IS_USED {
-        return other.distance < distance;
-    }
-
-    inline operator SimplePathPoint () const {
-        return {x, y};
-    }
-};
-} //namespace
-template<> struct std::hash<PathPoint>
-{
-    std::size_t operator()(const PathPoint& point) const noexcept DUMB_CLANG_IT_IS_USED
-    {
-        return point.y * 255 * 48 + point.x;
-    }
-};
-
-template<> struct std::hash<SimplePathPoint>
-{
-    std::size_t operator()(const SimplePathPoint& point) const noexcept
-    {
-        return point.y * 255 * 48 + point.x;
-    }
-};
-
-static const float PATHFINDING_HEURISTIC_WEIGHT = 10;
+namespace {
+// Reused from one search to the next, the arrays are big
+thread_local pathfinding::GridAStar s_search;
+}
 
 ActionMove::ActionMove(MapPos destination, const Unit::Ptr &unit, const Task &task) :
     IAction(Type::Move, unit, task),
@@ -119,8 +96,11 @@ ActionMove::ActionMove(MapPos destination, const Unit::Ptr &unit, const Task &ta
 {
     m_destination = destination;
 
-    m_terrainMoveMultipliers = DataManager::Inst().getTerrainRestriction(unit->data()->TerrainRestriction).PassableBuildableDmgMultiplier;
+    m_terrainMoveMultipliers = std::make_shared<std::vector<float>>(DataManager::Inst().getTerrainRestriction(unit->data()->TerrainRestriction).PassableBuildableDmgMultiplier);
     m_speed = unit->data()->Speed;
+    m_halfWidth = unit->data()->Size.x * Constants::TILE_SIZE_F;
+    m_halfHeight = unit->data()->Size.y * Constants::TILE_SIZE_F;
+    m_playerId = unit->playerId();
 }
 
 MapPos ActionMove::findClosestWalkableBorder(const MapPos &start, const MapPos &target, int coarseness) noexcept
@@ -312,10 +292,13 @@ MapPos ActionMove::findClosestWalkableBorder(const MapPos &start, const MapPos &
 
 ActionMove::~ActionMove()
 {
+    pathfinding::PathfindingService::Inst().cancel(m_pendingPath);
 }
 
 IAction::UpdateResult ActionMove::update(Time time) noexcept
 {
+    m_updateCount++;
+
     Unit::Ptr unit = m_unit.lock();
     if (!unit) {
         WARN << "My unit got deleted";
@@ -327,6 +310,7 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     MapPos unitPosition = unit->position();
 
     Unit::Ptr targetUnit = m_targetUnit.lock();
+    m_targetId = targetUnit ? targetUnit->id : SIZE_MAX;
 
     // First update
     if (!m_prevTime) {
@@ -339,16 +323,49 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         }
 
         m_prevTime = time;
-        updatePath();
-        if (m_path.size() == 0) { // NOLINT
-            return UpdateResult::Failed;
+        if (targetUnit && !m_fieldTicket && canChaseDirectly(*unit, *targetUnit)) {
+            return UpdateResult::NotUpdated; // no path needed, off we go next update
         }
-
+        if (m_fieldTicket) {
+            // The group's field was asked for with the order, it comes in
+            // when a path of our own would
+            m_waitingForField = true;
+            m_pathDueAt = m_updateCount + PATH_LATENCY;
+        } else {
+            requestPath(false);
+        }
         return UpdateResult::NotUpdated;
     }
 
+    if (m_waitingForField) {
+        if (m_updateCount < m_pathDueAt) {
+            return UpdateResult::NotUpdated;
+        }
+        m_waitingForField = false;
+        m_field = pathfinding::PathfindingService::Inst().takeField(m_fieldTicket);
+        m_fieldTicket.reset();
+        if (!pathFromField()) {
+            requestPath(false);
+            return UpdateResult::NotUpdated;
+        }
+    }
+
+    // The path is searched for while the game goes on, and taken a fixed
+    // number of updates later so it plays out the same on any computer
+    if (m_pendingPath) {
+        if (m_updateCount < m_pathDueAt) {
+            if (!m_walkWhileWaiting || m_path.empty()) {
+                return UpdateResult::NotUpdated;
+            }
+        } else if (!collectPath()) {
+            return UpdateResult::NotUpdated; // found with outdated obstacles, asked again
+        } else if (m_path.empty() && !m_hadPath) {
+            return UpdateResult::Failed; // nowhere to go from the start
+        }
+    }
+
     if (targetUnit) {
-        if (unit->distanceTo(targetUnit) < maxDistance) {
+        if (reachGap(*unit, *targetUnit) <= maxDistance + reachSlack(*targetUnit)) {
             return UpdateResult::Completed;
         }
 
@@ -358,7 +375,27 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         targetRect.x -= targetRect.width/2;
         targetRect.y -= targetRect.height/2;
 
-        if ((targetUnit->position()/50).rounded() != (m_lastTargetUnitPosition/50).rounded()) {
+        if (canChaseDirectly(*unit, *targetUnit)) {
+            m_lastTargetUnitPosition = targetUnit->position();
+            m_destination = m_lastTargetUnitPosition;
+            if (!m_chasing || m_path.empty()) {
+                pathfinding::PathfindingService::Inst().cancel(m_pendingPath);
+                m_pendingPath.reset();
+                m_path.assign(1, m_destination);
+                m_chasing = true;
+            } else {
+                // Walked from the back: a way around somebody stays in front
+                m_path.front() = m_destination;
+            }
+            m_targetReached = false;
+        } else if (m_chasing) {
+            // Something in between now, or it got away: a path again
+            m_chasing = false;
+            m_lastTargetUnitPosition = targetUnit->position();
+            m_destination = m_lastTargetUnitPosition;
+            requestPath(true);
+            return UpdateResult::NotUpdated;
+        } else if ((targetUnit->position()/50).rounded() != (m_lastTargetUnitPosition/50).rounded()) {
             m_lastTargetUnitPosition = targetUnit->position();
             m_destination = m_lastTargetUnitPosition;
 
@@ -366,10 +403,13 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
                 return UpdateResult::Completed;
             }
 
-            updatePath();
+            // Keep following the old path until the new one is in
+            requestPath(true);
 
             return UpdateResult::NotUpdated;
         }
+    } else if (maxDistance > 0.f && unit->distanceTo(m_destination) <= maxDistance) {
+        return UpdateResult::Completed; // in range of a spot, e. g. attacking the ground
     }
 
     if (!isPassable(unitPosition.x, unitPosition.y)) {
@@ -378,7 +418,8 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         if (isPassable(unitPosition.x, unitPosition.y)) {
             unitPosition.z = m_map->elevationAt(unitPosition);
             unit->setPosition(unitPosition);
-            updatePath();
+            requestPath(false);
+            m_prevTime = time;
             return UpdateResult::Updated;
         }
 
@@ -417,13 +458,16 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     }
 
     float elapsed = time - m_prevTime;
-    float movement = elapsed * m_speed * 0.15;
+    float movement = elapsed * m_speed * Constants::SPEED_TO_MAP_UNITS_PER_MS;
+    if (m_chasing && targetUnit) {
+        // Straight at it: stop where it is in reach, not on top of it
+        movement = std::min(movement, std::max(reachGap(*unit, *targetUnit) - maxDistance, 0.f) + 1.f);
+    }
 
 
     float distanceLeft = util::hypot(m_path.back().x - unitPosition.x, m_path.back().y - unitPosition.y);
     while (movement > distanceLeft && m_path.size() > 0 && isPassable(m_path.back().x, m_path.back().y)) {
         movement -= distanceLeft;
-        m_prevPathPoint = unitPosition;
         unitPosition = m_path.back();
         unitPosition.z = m_map->elevationAt(unitPosition);
         m_path.pop_back();
@@ -447,10 +491,25 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     }
 
     MapPos nextPos = m_path.back();
-    if (!isPassable(nextPos.x, nextPos.y)) {
-//        DBG << "next waypoint inaccessible, repathing" << unit->debugName;
 
-        updatePath();
+    // Somebody standing on a corner of the path: the search doesn't see
+    // units, so asking again would give the same corner. Walk on (the way
+    // around them is found when we bump into them), and close to the corner
+    // is as good as on it. Somebody walking is gone soon, and on the group's
+    // field asking again starts from where we are, so then we do ask again
+    bool waypointTakenByUnits = false;
+    while (!m_pathFromField && m_path.size() > 1 && !isPassable(nextPos.x, nextPos.y) && isPassableUncached(nextPos.x, nextPos.y, false) && takenByStandingUnit(nextPos)) {
+        const float closeEnough = waypointSlack() * float(M_SQRT2);
+        if (util::hypot(nextPos.x - unitPosition.x, nextPos.y - unitPosition.y) > closeEnough) {
+            waypointTakenByUnits = true;
+            break;
+        }
+        m_path.pop_back();
+        nextPos = m_path.back();
+    }
+
+    if (!waypointTakenByUnits && !isPassable(nextPos.x, nextPos.y)) {
+//        DBG << "next waypoint inaccessible, repathing" << unit->debugName;
 
         if (m_destination.rounded() == unit->position().rounded() || targetRect.contains(unit->position())) {
             DBG << "already in place";
@@ -459,16 +518,13 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
             return UpdateResult::Completed;
         }
 
-        if (m_path.size() == 0) { // NOLINT
-            WARN << "failed to find new target path";
-            m_targetReached = true;
-            return UpdateResult::Failed;
-        }
-
         if (!isPassable(unitPosition.x, unitPosition.y)) {
             WARN << "ended up in unpassable land";
             return UpdateResult::Failed;
         }
+
+        // The old path is no good any more, wait for the new one
+        requestPath(false);
 
         m_prevTime = time;
         unitPosition.z = m_map->elevationAt(unitPosition);
@@ -522,7 +578,35 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
 
         DBG << "can't move forward, finding intermediat path for" << unit->debugName;
 
-        std::vector<MapPos> partial = findPath(unitPosition, nextPos, 1);
+        // Walking units move on: give them a moment before going around,
+        // and don't look for a way around them all the time
+        const bool blockedByUnits = isPassableUncached(newPos.x, newPos.y, false);
+        if (blockedByUnits) {
+            if (!m_blockedSince) {
+                m_blockedSince = time;
+            }
+            if (time - m_blockedSince < UNITS_WAIT_TIME || time - m_lastWayAround < UNITS_RETRY_TIME) {
+                m_prevTime = time;
+                return UpdateResult::NotUpdated;
+            }
+            m_lastWayAround = time;
+        }
+
+        std::vector<MapPos> partial = findPath(unitPosition, nextPos, true);
+        if (partial.size() < 1 && blockedByUnits && time - m_blockedSince < UNITS_GIVE_UP_TIME) {
+            m_prevTime = time;
+            // They aren't going anywhere (stopped there, or a whole group in
+            // the way): around them, on our own (the group's field doesn't
+            // know about them)
+            if (time - m_blockedSince >= UNITS_REPATH_TIME && time - m_lastRepathForUnits >= UNITS_REPATH_TIME) {
+                m_lastRepathForUnits = time;
+                rememberBlockers(*unit);
+                m_field.reset();
+                m_pathFromField = false;
+                requestPath(false);
+            }
+            return UpdateResult::NotUpdated;
+        }
         if (partial.size() < 1) {
             WARN << "failed to find intermediary path";
             m_targetReached = true;
@@ -538,8 +622,12 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         } else {
             DBG << "found intermediary from" << unitPosition << "to" << nextPos;
             // The path is walked from the back; the partial path is too, and
-            // its first point is nextPos, which is already the current back
-            m_path.insert(m_path.end(), ++partial.begin(), partial.end());
+            // its first point is usually nextPos, which is already the current back
+            if (partial.front() == nextPos) {
+                m_path.insert(m_path.end(), ++partial.begin(), partial.end());
+            } else {
+                m_path.insert(m_path.end(), partial.begin(), partial.end());
+            }
 
             m_prevTime = time;
 
@@ -554,18 +642,15 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     }
 
 
-    const ScreenPos sourceScreen = unitPosition.toScreen();
-    const ScreenPos targetScreen = newPos.toScreen();
-    const float newAngle = sourceScreen.angleTo(targetScreen);
-    if (m_path.size() < 2) {
-        unit->setAngle(newAngle);
-    } else {
-        // Avoid changing the angle quickly back and forth in some corner cases, it looks dumb
-        nextPos = *(m_path.end() - 2);
-        nextPos.z = m_map->elevationAt(nextPos);
-        if (std::abs(m_prevPathPoint.toScreen().angleTo(nextPos.toScreen())) > 0.1) {
-            unit->setAngle(m_prevPathPoint.toScreen().angleTo(nextPos.toScreen()));
-        }
+    // Facing where we are walking to: the waypoint, not the step, so sliding
+    // along something doesn't turn us sideways, and not when right on top of
+    // it (the direction jumps around there)
+    if (util::hypot(nextPos.x - unitPosition.x, nextPos.y - unitPosition.y) > 2.f) {
+        MapPos facing = nextPos;
+        facing.z = m_map->elevationAt(facing);
+        MapPos from = unitPosition;
+        from.z = m_map->elevationAt(from);
+        unit->setAngle(from.toScreen().angleTo(facing.toScreen()));
     }
     newPos.z = m_map->elevationAt(newPos);
 
@@ -574,8 +659,14 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         return UpdateResult::Failed;
     }
     unit->setPosition(newPos);
+    m_blockedSince = 0;
 
     m_prevTime = time;
+
+    // Caught up with it: done now, by the next update it has walked on
+    if (m_chasing && targetUnit && reachGap(*unit, *targetUnit) <= maxDistance + reachSlack(*targetUnit)) {
+        return UpdateResult::Completed;
+    }
 
     return UpdateResult::Updated;
 }
@@ -633,76 +724,206 @@ std::shared_ptr<ActionMove> ActionMove::moveUnitTo(const Unit::Ptr &unit, const 
     return moveUnitTo(unit, moveTask);
 }
 
-#if 0
-static std::vector<MapPos> simplifyAngles(const std::vector<MapPos> &path)
+
+
+pathfinding::SearchRules ActionMove::searchRules(const Unit::Ptr &unit, const MapPos &around) const noexcept
 {
-    std::vector<MapPos> cleanedPath;
-    cleanedPath.push_back(path[0]);
-    for (size_t i=1; i<path.size() - 1; i++) {
-        double lastAngle = std::atan2((path[i].y - path[i-1].y), (path[i].x - path[i-1].x));
-        double nextAngle = std::atan2((path[i+1].y - path[i].y), (path[i+1].x - path[i].x));
-        if (lastAngle != nextAngle) {
-            cleanedPath.push_back(path[i]);
-        }
-    }
-    cleanedPath.push_back(path.back());
+    pathfinding::SearchRules rules;
+    rules.map = m_map->pathfindingSnapshot();
+    // Loaded once with the data and never changed, fine to keep a pointer to
+    rules.terrainMultipliers = m_terrainMoveMultipliers;
+    rules.halfWidth = m_halfWidth;
+    rules.halfHeight = m_halfHeight;
+    rules.playerId = m_playerId;
 
-    return cleanedPath;
-}
-#endif
-
-#if 0
-static std::vector<MapPos> simplifyRdp(const std::vector<MapPos> &path, const float epsilon) noexcept
-{
-    if (path.empty()) {
-        return path;
-    }
-
-    std::vector<MapPos> cleanedPath;
-
-
-    std::stack<std::pair<int, int>> ranges;
-    ranges.push({0, path.size() - 1});
-    std::vector<bool> selected(path.size(), true);
-
-    while (!ranges.empty()) {
-        const int start = ranges.top().first;
-        const int end = ranges.top().second;
-        ranges.pop();
-
-        float dmax = -1;
-        int index = 0;
-        for (int i = start + 1; i < end - 1; i++) {
-            float d = path[i].distanceToLine(path[start], path[end]);
-            if (d > dmax) {
-                index = i;
-                dmax = d;
-            }
-        }
-
-        if (dmax > epsilon) {
-            ranges.push({start, index});
-            ranges.push({index, end});
-        } else {
-            for (int i=start + 1; i<end; i++) {
-                selected[i] = false;
+    // The walking units close by, except us and who we are going to
+    const Unit::Ptr targetUnit = m_targetUnit.lock();
+    std::unordered_set<size_t> seen;
+    const int tileX0 = std::max(int((around.x - SEARCH_UNIT_RANGE) / Constants::TILE_SIZE_F), 0);
+    const int tileY0 = std::max(int((around.y - SEARCH_UNIT_RANGE) / Constants::TILE_SIZE_F), 0);
+    const int tileX1 = std::min(int((around.x + SEARCH_UNIT_RANGE) / Constants::TILE_SIZE_F), m_mapColumns - 1);
+    const int tileY1 = std::min(int((around.y + SEARCH_UNIT_RANGE) / Constants::TILE_SIZE_F), m_mapRows - 1);
+    for (int tileY = tileY0; tileY <= tileY1; tileY++) {
+        for (int tileX = tileX0; tileX <= tileX1; tileX++) {
+            for (const std::weak_ptr<Entity> &entity : m_map->entitiesAt(tileX, tileY)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || other->id == unit->id || (targetUnit && other->id == targetUnit->id)) {
+                    continue;
+                }
+                if (!blocksWalking(*other)) {
+                    continue;
+                }
+                const Size size = other->clearanceSize();
+                rules.units.push_back({other->position().x, other->position().y, std::max(size.width, size.height)});
+                seen.insert(other->id);
             }
         }
     }
 
-    for (size_t i=0; i<path.size(); i++) {
-        if (selected[i]) {
-            cleanedPath.push_back(path[i]);
+    // And the ones that blocked us before, if they are still there
+    for (const std::pair<std::weak_ptr<Unit>, MapPos> &blocker : m_blockers) {
+        const Unit::Ptr other = blocker.first.lock();
+        if (!other || seen.count(other->id) || other->position().distance(blocker.second) > 1.f) {
+            continue;
+        }
+        const Size size = other->clearanceSize();
+        rules.units.push_back({other->position().x, other->position().y, std::max(size.width, size.height)});
+    }
+    return rules;
+}
+
+void ActionMove::rememberBlockers(const Unit &unit) noexcept
+{
+    // Forget the ones that moved on
+    m_blockers.erase(std::remove_if(m_blockers.begin(), m_blockers.end(), [](const std::pair<std::weak_ptr<Unit>, MapPos> &blocker) {
+        const Unit::Ptr other = blocker.first.lock();
+        return !other || other->position().distance(blocker.second) > 1.f;
+    }), m_blockers.end());
+
+    const Unit::Ptr targetUnit = m_targetUnit.lock();
+    const MapPos around = unit.position();
+    const int range = 2;
+    const int tileX = int(around.x / Constants::TILE_SIZE_F);
+    const int tileY = int(around.y / Constants::TILE_SIZE_F);
+    for (int y = std::max(tileY - range, 0); y <= std::min(tileY + range, m_mapRows - 1); y++) {
+        for (int x = std::max(tileX - range, 0); x <= std::min(tileX + range, m_mapColumns - 1); x++) {
+            for (const std::weak_ptr<Entity> &entity : m_map->entitiesAt(x, y)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || other->id == unit.id || (targetUnit && other->id == targetUnit->id) || !blocksWalking(*other)) {
+                    continue;
+                }
+                const bool known = std::any_of(m_blockers.begin(), m_blockers.end(), [&other](const std::pair<std::weak_ptr<Unit>, MapPos> &blocker) {
+                    return blocker.first.lock() == other;
+                });
+                if (!known && m_blockers.size() < 128) {
+                    m_blockers.emplace_back(other, other->position());
+                }
+            }
         }
     }
-
-//    DBG << "after cleaning" << cleanedPath.size() << "/" << path.size();
-
-    return cleanedPath;
 }
-#endif
 
-std::vector<MapPos> ActionMove::findPath(MapPos start, MapPos end, int coarseness) noexcept
+bool ActionMove::blocksWalking(const Unit &other) noexcept
+{
+    const genie::Unit *data = other.data();
+    if (!data || data->Size.z == 0 || other.wasKilled()) {
+        return false;
+    }
+    switch (data->ObstructionType) {
+    case genie::Unit::PassableObstruction:
+    case genie::Unit::PassableObstruction2:
+    case genie::Unit::PassableNoOutlineObstruction:
+    case genie::Unit::BuildingObstruction: // these are in the grid
+    case genie::Unit::MountainObstruction:
+        return false;
+    default:
+        return true;
+    }
+}
+
+bool ActionMove::takenByStandingUnit(const MapPos &pos) noexcept
+{
+    const Unit::Ptr unit = m_unit.lock();
+    REQUIRE(unit, return false);
+    const float ownRadius = std::max(m_halfWidth, m_halfHeight);
+    const int tileX = int(pos.x / Constants::TILE_SIZE_F);
+    const int tileY = int(pos.y / Constants::TILE_SIZE_F);
+    bool taken = false;
+    for (int y = std::max(tileY - 1, 0); y <= std::min(tileY + 1, m_mapRows - 1); y++) {
+        for (int x = std::max(tileX - 1, 0); x <= std::min(tileX + 1, m_mapColumns - 1); x++) {
+            for (const std::weak_ptr<Entity> &entity : m_map->entitiesAt(x, y)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || other->id == unit->id || !blocksWalking(*other)) {
+                    continue;
+                }
+                // The same as isPassableUncached()
+                const Size otherSize = other->clearanceSize();
+                const float clearance = std::max(ownRadius, std::max(otherSize.width, otherSize.height));
+                if (util::hypot(pos.x - other->position().x, pos.y - other->position().y) >= clearance) {
+                    continue;
+                }
+                const std::shared_ptr<IAction> action = other->actions.currentAction();
+                if (action && action->type == IAction::Type::Move) {
+                    return false;
+                }
+                taken = true;
+            }
+        }
+    }
+    return taken;
+}
+
+float ActionMove::waypointSlack() const noexcept
+{
+    return std::max(m_halfWidth, m_halfHeight) + 2.f * pathfinding::CellSize;
+}
+
+pathfinding::SearchRequest ActionMove::searchRequest(const MapPos &start, const MapPos &end, const bool local) const noexcept
+{
+    pathfinding::SearchRequest request;
+    request.start = start;
+    request.goal = end;
+    // Where we can stop: how close we have to get, and the size of a target unit
+    request.goalHalfWidth = maxDistance;
+    request.goalHalfHeight = maxDistance;
+    const Unit::Ptr targetUnit = m_targetUnit.lock();
+    if (targetUnit) {
+        const Size size = targetUnit->clearanceSize();
+        request.goalHalfWidth += size.width;
+        request.goalHalfHeight += size.height;
+    }
+    // Walls and buildings: we can only get as close as touching them, and
+    // the gap is to their sides (see reachGap())
+    const float slack = targetUnit ? reachSlack(*targetUnit) : 0.f;
+    if (slack > 0.f) {
+        request.goalHalfWidth += m_halfWidth + slack;
+        request.goalHalfHeight += m_halfHeight + slack;
+    } else if (maxDistance > 0.f) {
+        // Units and spots on the ground: the range is a distance, so a
+        // circle; the corners of the square are further away
+        request.goalRadius = std::min(request.goalHalfWidth, request.goalHalfHeight);
+    }
+
+    // A way around something on the way to a point of the path has to get
+    // to that point, or right next to it; only the end, where we are going,
+    // can be anywhere in range
+    if (end != m_destination) {
+        request.goalHalfWidth = request.goalHalfHeight = waypointSlack();
+        request.goalRadius = 0.f;
+    }
+
+    if (local) {
+        // Just around what is in the way, and only if we get there
+        const int range = LOCAL_SEARCH_TILES * pathfinding::CellsPerTile;
+        const int cellX = pathfinding::ObstacleCells::cellOf(start.x);
+        const int cellY = pathfinding::ObstacleCells::cellOf(start.y);
+        request.windowX0 = cellX - range;
+        request.windowY0 = cellY - range;
+        request.windowX1 = cellX + range;
+        request.windowY1 = cellY + range;
+        request.maxNodes = LOCAL_SEARCH_NODES;
+        request.closestIfUnreachable = false;
+    } else {
+        request.maxNodes = GLOBAL_SEARCH_NODES;
+    }
+    return request;
+}
+
+std::vector<MapPos> ActionMove::toWalkingOrder(const pathfinding::SearchResult &result, const MapPos &start, const MapPos &end, const bool local) noexcept
+{
+    if (!result.reachedGoal) {
+        if (local || result.waypoints.empty()) {
+            DBG << "Failed to find path from" << start << "to" << end;
+            return {};
+        }
+        DBG << "Can't get to" << end << ", going as close as we can";
+    }
+
+    // We walk from the back
+    return std::vector<MapPos>(result.waypoints.rbegin(), result.waypoints.rend());
+}
+
+std::vector<MapPos> ActionMove::findPath(const MapPos &start, const MapPos &end, const bool local) noexcept
 {
 #if DEBUG_PATHFINDING
     testedPoints.clear();
@@ -711,251 +932,277 @@ std::vector<MapPos> ActionMove::findPath(MapPos start, MapPos end, int coarsenes
         return {};
     }
 
+    const Unit::Ptr unit = m_unit.lock();
+    if (!unit) {
+        return {};
+    }
+
     sf::Clock clock;
-
-    std::vector<MapPos> path;
-
-    int startX = std::round(start.x / coarseness);
-    int startY = std::round(start.y / coarseness);
-    int endX = std::round(end.x / coarseness);
-    int endY = std::round(end.y / coarseness);
-    if (startX == endX && startY == endY) {
-        DBG << "Already at right position" << start << end;
-        return {start};
-    }
-    if (!isPassable(startX * coarseness, startY * coarseness, true)) {
-        WARN << "handed unpassable start, attempting to get out";
-        start = findClosestWalkableBorder(MapPos(endX * coarseness, endY * coarseness), MapPos(startX * coarseness, startY * coarseness), coarseness);
-        startX = std::round(start.x / coarseness);
-        startY = std::round(start.y / coarseness);
-    }
-
-    if (!isPassable(startX * coarseness, startY * coarseness, true)) {
-        WARN << "handed unpassable start, failed to find new";
-        return path;
-    }
-
-    if (!isPassable(endX * coarseness, endY * coarseness, true)) {
-//        WARN << "handed unpassable target, attempting to get out";
-        start = findClosestWalkableBorder(start, end, coarseness);
-        startX = std::round(start.x / coarseness);
-        startY = std::round(start.y / coarseness);
-    }
-
-    if (!isPassable(endX * coarseness, endY * coarseness, true)) {
-        WARN << "handed unpassable target";
-        return path;
-    }
-
-
-    MapRect targetRect(MapPos(endX-coarseness / 2.f, endY-coarseness/2.f), Size(maxDistance / coarseness + coarseness, maxDistance / coarseness + coarseness));
-    const Unit::Ptr targetUnit = m_targetUnit.lock();
-    if (targetUnit) {
-        const Size size = targetUnit->clearanceSize() / coarseness;
-        targetRect.width += size.width;
-        targetRect.height += size.height;
-        targetRect.x -= targetRect.width/2;
-        targetRect.y -= targetRect.height/2;
-    }
-
-    PathPoint currentPosition(startX, startY);
-
-    std::unordered_map<PathPoint, PathPoint> cameFrom;
-
-    // STL is a steaming pile of shit
-    std::priority_queue<PathPoint> queue;
-    currentPosition.distance = util::hypot(startX - endX, startY - endY);
-    currentPosition.pathLength = 0;
-    queue.push(currentPosition);
-
-    std::unordered_set<SimplePathPoint> visited;
-    visited.insert(currentPosition);
-
-    PathPoint parent;
-    size_t tried = 0;
-    while (!queue.empty()) {
-        tried++;
-        parent = queue.top();
-        queue.pop();
-
-        if (targetRect.contains(parent.x, parent.y)) {// && (minDistance <= 0.f || parent.distance > minDistance/coarseness)) {
-            break;
-        }
-
-        visited.insert(parent);
-
-#if DEBUG_PATHFINDING
-        testedPoints.push_back(MapPos(parent.x * coarseness, parent.y * coarseness));
-#endif
-
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                if (!dx && !dy) {
-                    continue;
-                }
-
-                // Check if we're checking backwards
-                if (parent.dy == 0 && dy != 0 && parent.dx * dx < 0)  {
-                    continue;
-                }
-                if (parent.dx == 0 && dx != 0 && parent.dy * dy < 0) {
-                    continue;
-                }
-
-                const int nx = parent.x + dx;
-                const int ny = parent.y + dy;
-
-                // looking up in visited is expensive, try to avoid that
-                if (nx == parent.x && ny == parent.y) {
-                    continue;
-                }
-
-                // We already came from there: dx/dy is the step that led to
-                // the parent, so the cell behind it is parent - d
-                if (nx == parent.x - parent.dx && ny == parent.y - parent.dy) {
-                    continue;
-                }
-
-
-                const SimplePathPoint position(nx, ny);
-                if (visited.count(position) > 0) {
-                    continue;
-                }
-
-                if (!isPassable(nx * coarseness, ny * coarseness, true)) {
-                    visited.insert(position);
-                    continue;
-                }
-
-                // Don't cut corners: a diagonal step needs both straight
-                // neighbours free, or the straight line clips the obstacle
-                if (dx && dy && (!isPassable((parent.x + dx) * coarseness, parent.y * coarseness, true) ||
-                                 !isPassable(parent.x * coarseness, (parent.y + dy) * coarseness, true))) {
-                    continue;
-                }
-                PathPoint pathPoint(nx, ny);
-
-
-                const std::unordered_map<PathPoint, PathPoint>::const_iterator previousPathIterator = cameFrom.find(pathPoint);
-                if (previousPathIterator != cameFrom.end()) {
-                    if ((previousPathIterator->second.pathLength < parent.pathLength)) {
-                        continue;
-                    }
-                }
-
-                pathPoint.dx = dx;
-                pathPoint.dy = dy;
-
-                const int diagCost = 3;
-                const int straightCost = 2;
-                if (!dx || !dy) {
-                    pathPoint.pathLength = parent.pathLength + straightCost;
-                } else {
-                    pathPoint.pathLength = parent.pathLength + diagCost;
-                }
-//                pathPoint.pathLength = parent.pathLength + 1.; // chebychev
-//                pathPoint.pathLength = parent.pathLength + std::abs(dx) + std::abs(dy); // manhattan
-//                pathPoint.pathLength = parent.pathLength + util::hypot(dx, dy); // euclidian
-
-//                pathPoint.distance = pathPoint.pathLength + (std::abs(nx - endX) + std::abs(ny - endY)) * PATHFINDING_HEURISTIC_WEIGHT; // manhattan
-                pathPoint.distance = pathPoint.pathLength + util::hypot(nx - endX, ny - endY) * PATHFINDING_HEURISTIC_WEIGHT * straightCost;
-                queue.push(pathPoint);
-
-                cameFrom[pathPoint] = parent;
-            }
-        }
-
-        if (clock.getElapsedTime().asMilliseconds() > 50) {
-            WARN << "Timeout while pathing (" << tried << "nodes in" << clock.getElapsedTime().asMilliseconds() << "ms)";
-            DBG << "visited" << visited.size();
-            DBG << "queue size" << queue.size();
-            return path;
-        }
-    }
+    const pathfinding::SearchResult result = s_search.find(searchRules(unit, start), searchRequest(start, end, local));
     const int32_t elapsed = clock.getElapsedTime().asMilliseconds();
     if (elapsed > 10) {
-        DBG << "walked" << tried << "nodes in" << elapsed << "ms";
-        DBG << "visited" << visited.size();
+        DBG << "expanded" << result.expanded << "points in" << elapsed << "ms";
     }
 
-    if (cameFrom.find(parent) == cameFrom.end()) {
-        WARN << "Failed to find path from" << startX << "," << startY << "to" << endX << "," << endY;
-        DBG << parent.x << parent.y;
-        return path;
-    }
-
-    path.push_back(end);
-
-    while (cameFrom[parent] != currentPosition) {
-        parent = cameFrom[parent];
-        path.emplace_back(parent.x * coarseness, parent.y * coarseness);
-
-        if (cameFrom.find(parent) == cameFrom.end()) {
-            WARN << "invalid path, failed to find previous step";
-            return path;
-        }
-    }
-//    DBG << "final path length" << path.size();
-
-    return path;
-
-//    return simplifyRdp(simplifyAngles(path), coarseness);
-//    return simplifyAngles(path);
-//    return simplifyRdp(path, coarseness*1.5);
-
+    return toWalkingOrder(result, start, end, local);
 }
 
-bool ActionMove::isPassable(const int x, const int y, const bool useCache) noexcept
+void ActionMove::requestPath(const bool walkWhileWaiting) noexcept
+{
+    pathfinding::PathfindingService &service = pathfinding::PathfindingService::Inst();
+    service.cancel(m_pendingPath);
+    m_pendingPath.reset();
+
+    std::shared_ptr<Unit> unit = m_unit.lock();
+    if (!unit) {
+        WARN << "Lost our unit";
+        m_path.clear();
+        return;
+    }
+
+    if (!isPassable(m_destination.x, m_destination.y)) {
+        m_destination = findClosestWalkableBorder(unit->position(), m_destination, pathfinding::CellSize);
+    }
+
+    // Still on the group's field: no need to search
+    if (m_field && pathFromField()) {
+        return;
+    }
+    m_pathFromField = false;
+
+    m_pendingStart = unit->position();
+    pathfinding::SearchRules rules = searchRules(unit, m_pendingStart);
+    m_pendingVersion = rules.map.cells->version();
+    m_pendingPath = service.request(std::move(rules), searchRequest(m_pendingStart, m_destination, false));
+    m_pathDueAt = m_updateCount + PATH_LATENCY;
+    m_walkWhileWaiting = walkWhileWaiting;
+    if (!walkWhileWaiting) {
+        m_path.clear();
+    }
+}
+
+void ActionMove::followField(const std::shared_ptr<pathfinding::PathJob> &fieldTicket) noexcept
+{
+    m_fieldTicket = fieldTicket;
+}
+
+pathfinding::SearchRules ActionMove::searchRulesFor(const Unit &unit, const Map &map) noexcept
+{
+    pathfinding::SearchRules rules;
+    rules.map = map.pathfindingSnapshot();
+    rules.terrainMultipliers = std::make_shared<std::vector<float>>(DataManager::Inst().getTerrainRestriction(unit.data()->TerrainRestriction).PassableBuildableDmgMultiplier);
+    rules.halfWidth = unit.data()->Size.x * Constants::TILE_SIZE_F;
+    rules.halfHeight = unit.data()->Size.y * Constants::TILE_SIZE_F;
+    rules.playerId = unit.playerId();
+    return rules;
+}
+
+float ActionMove::reachGap(const Unit &unit, const Unit &target) noexcept
+{
+    const float halfWidth = unit.data()->Size.x * Constants::TILE_SIZE_F;
+    const float halfHeight = unit.data()->Size.y * Constants::TILE_SIZE_F;
+    pathfinding::Footprint footprint;
+    if (!pathfinding::PassabilityGrid::footprintOf(target, footprint)) {
+        // Same as Unit::distanceTo()
+        const Size targetSize = target.clearanceSize();
+        return unit.position().distance(target.position()) - std::max(halfWidth, halfHeight) - std::max(targetSize.width, targetSize.height);
+    }
+    const float gapX = std::abs(unit.position().x - footprint.x) - footprint.halfWidth - halfWidth;
+    const float gapY = std::abs(unit.position().y - footprint.y) - footprint.halfHeight - halfHeight;
+    return std::max(std::max(gapX, gapY), 0.f);
+}
+
+bool ActionMove::canChaseDirectly(const Unit &unit, const Unit &target) const noexcept
+{
+    if (m_pathFromField || unit.position().distance(target.position()) > CHASE_RANGE) {
+        return false;
+    }
+    // Buildings and walls are in the grid: those we go around
+    pathfinding::Footprint footprint;
+    if (pathfinding::PassabilityGrid::footprintOf(target, footprint)) {
+        return false;
+    }
+    // The other units are dealt with on the way
+    pathfinding::SearchRules rules;
+    rules.map = m_map->pathfindingSnapshot();
+    rules.terrainMultipliers = m_terrainMoveMultipliers;
+    rules.halfWidth = m_halfWidth;
+    rules.halfHeight = m_halfHeight;
+    rules.playerId = m_playerId;
+    return rules.lineClear(unit.position(), target.position());
+}
+
+float ActionMove::reachSlack(const Unit &target) noexcept
+{
+    pathfinding::Footprint footprint;
+    return pathfinding::PassabilityGrid::footprintOf(target, footprint) ? float(pathfinding::CellSize) : 0.f;
+}
+
+bool ActionMove::pathFromField() noexcept
+{
+    const Unit::Ptr unit = m_unit.lock();
+    if (!m_field || !unit) {
+        return false;
+    }
+
+    // The others in the group are walking too, the field doesn't see them
+    // and neither do we (they are gone by the time we get there)
+    pathfinding::SearchRules rules = searchRules(unit, unit->position());
+    rules.units.clear();
+    const MapPos position = unit->position();
+
+    std::vector<MapPos> points;
+    bool ok = m_field->pathFrom(rules, position, points);
+
+    // From where the field ends to our own spot
+    if (ok) {
+        const MapPos &end = points.empty() ? position : points.back();
+        if (end.distance(m_destination) > 0.5f) {
+            if (rules.lineClear(end, m_destination)) {
+                // No need to go to where the field ends if we see our spot
+                // from before it
+                if (!points.empty() && rules.lineClear(points.size() > 1 ? points[points.size() - 2] : position, m_destination)) {
+                    points.pop_back();
+                }
+                points.push_back(m_destination);
+            } else {
+                ok = false;
+            }
+        }
+    }
+
+    // Something solid came or went since the field was made
+    if (ok && m_field->version() != rules.map.cells->version()) {
+        MapPos previous = position;
+        for (const MapPos &point : points) {
+            if (!rules.lineClear(previous, point)) {
+                ok = false;
+                break;
+            }
+            previous = point;
+        }
+    }
+
+    if (!ok) {
+        // On our own from here
+        m_field.reset();
+        m_pathFromField = false;
+        return false;
+    }
+
+    // To our own spot too, along the directions we are drawn in
+    points = pathfinding::GridAStar::alignToDirections(rules, position, points);
+    m_path.assign(points.rbegin(), points.rend());
+    m_hadPath = true;
+    m_pathFromField = true;
+    return true;
+}
+
+bool ActionMove::collectPath() noexcept
+{
+    const pathfinding::SearchResult result = pathfinding::PathfindingService::Inst().take(m_pendingPath);
+    m_pendingPath.reset();
+
+    std::vector<MapPos> path = toWalkingOrder(result, m_pendingStart, m_destination, false);
+
+    const Unit::Ptr unit = m_unit.lock();
+    if (!unit) {
+        m_path.clear();
+        return true;
+    }
+
+    // Something solid came or went since we asked: make sure we can still
+    // walk it (things going away never break a path, but we can't tell)
+    const pathfinding::SearchRules nearby = searchRules(unit, unit->position());
+    pathfinding::SearchRules rules = nearby;
+    rules.units.clear();
+    if (!path.empty() && rules.map.cells->version() != m_pendingVersion) {
+        MapPos previous = m_pendingStart;
+        for (std::vector<MapPos>::const_reverse_iterator it = path.rbegin(); it != path.rend(); ++it) {
+            if (!rules.lineClear(previous, *it)) {
+                DBG << "path got blocked while searching, again";
+                requestPath(false);
+                return false;
+            }
+            previous = *it;
+        }
+    }
+
+    // We may have walked on while waiting, don't go back for the first points
+    // (unless the way there is around the units next to us)
+    // (only if we did walk: the corners of the path are there to keep us
+    // along the directions we are drawn in, see alignToDirections())
+    bool skipped = false;
+    while (path.size() > 1 && unit->position() != m_pendingStart && nearby.lineClear(unit->position(), path[path.size() - 2])) {
+        path.pop_back();
+        skipped = true;
+    }
+    // Straight from here to there now, along the directions we are drawn in
+    if (skipped) {
+        const std::vector<MapPos> firstStretch = pathfinding::GridAStar::alignToDirections(nearby, unit->position(), {path.back()});
+        if (firstStretch.size() > 1) {
+            path.push_back(firstStretch.front());
+        }
+    }
+
+    m_path = std::move(path);
+    m_hadPath = m_hadPath || !m_path.empty();
+    return true;
+}
+
+bool ActionMove::isPassable(const float x, const float y) noexcept
 {
     if (IS_UNLIKELY(x < 0 || y < 0)) {
         return false;
     }
 
+    const int tileX = int(x / Constants::TILE_SIZE_F);
+    const int tileY = int(y / Constants::TILE_SIZE_F);
+    if (IS_UNLIKELY(tileX >= m_mapColumns || tileY >= m_mapRows)) {
+        return false;
+    }
+
+    return isPassableUncached(x, y, true);
+}
+
+bool ActionMove::isPassableUncached(const float x, const float y, const bool seeUnits) noexcept
+{
     const int mapColumns = m_mapColumns;
     const int mapRows = m_mapRows;
 
-    const int tileX = x / Constants::TILE_SIZE_F;
-    const int tileY = y / Constants::TILE_SIZE_F;
-    if (IS_UNLIKELY(tileX >= mapColumns || tileY >= mapRows)) {
-        return false;
-    }
-
-
-    const unsigned cacheIndex = x  + y * Constants::TILE_SIZE * Constants::MAP_MAX_SIZE;
-    if (useCache) {
-        m_passableDirty = true;
-
-        if (std::as_const(m_passableCached)[cacheIndex]) {
-            return std::as_const(m_passable)[cacheIndex];
-        }
-
-        m_passableCached[cacheIndex] = true;
-    }
+    const int tileX = int(x / Constants::TILE_SIZE_F);
+    const int tileY = int(y / Constants::TILE_SIZE_F);
 
     const MapTile &tile = m_map->getTileAt(tileX, tileY);
-    if (m_terrainMoveMultipliers[tile.terrainId] == 0) {
-        if (useCache) {
-            m_passable[cacheIndex] = false;
-        }
+    if (tile.terrainId >= m_terrainMoveMultipliers->size() || (*m_terrainMoveMultipliers)[tile.terrainId] == 0) {
         return false;
     }
 
-    const float z = m_map->elevationAt(MapPos(x, y));
+    // Buildings, trees, mines and cliffs
+    const pathfinding::PassabilityGrid &grid = m_map->passability();
+    if (!grid.fits(x, y, m_halfWidth, m_halfHeight)) {
+        return false;
+    }
+    if (grid.blockedByGate(x, y, m_halfWidth, m_halfHeight, m_playerId)) {
+        return false;
+    }
+
+    if (!seeUnits) {
+        return true;
+    }
+
+    // Other units, only registered on the tile of their center, so the
+    // ones that can touch us are on the tiles around
     const Unit::Ptr unit = m_unit.lock();
     REQUIRE(unit, return false);
-    genie::XYZF size = unit->data()->Size;
-    size.x *= Constants::TILE_SIZE_F;
-    size.y *= Constants::TILE_SIZE_F;
+    const float z = m_map->elevationAt(MapPos(x, y));
+    const float ownRadius = std::max(m_halfWidth, m_halfHeight);
 
-    // Entities are only registered on the tile of their center, so to catch
-    // the footprint of big buildings (a town center is 4x4) look further out
-    const int buildingSearch = 3;
-    for (int dx = tileX-buildingSearch; dx<=tileX+buildingSearch; dx++) {
-        for (int dy = tileY-buildingSearch; dy<=tileY+buildingSearch; dy++) {
+    for (int dx = tileX-1; dx<=tileX+1; dx++) {
+        for (int dy = tileY-1; dy<=tileY+1; dy++) {
             if (IS_UNLIKELY(dx < 0 || dy < 0 || dx >= mapColumns || dy >= mapRows)) {
                 continue;
             }
-            const bool nearTile = std::abs(dx - tileX) <= 1 && std::abs(dy - tileY) <= 1;
             const std::vector<std::weak_ptr<Entity>> &entities = m_map->entitiesAt(dx, dy);
 
             for (size_t i=0; i<entities.size(); i++) {
@@ -964,156 +1211,24 @@ bool ActionMove::isPassable(const int x, const int y, const bool useCache) noexc
                     continue;
                 }
 
-                if (IS_UNLIKELY(otherUnit->id == unit->id)) {
+                if (IS_UNLIKELY(otherUnit->id == unit->id || otherUnit->id == m_targetId)) {
                     continue;
                 }
 
-                // Gates open for their owner's units
-                if (otherUnit->data()->Class == genie::Unit::Gate && otherUnit->playerId() == unit->playerId()) {
+                if (!blocksWalking(*otherUnit)) {
                     continue;
                 }
 
-                int obstruction = otherUnit->data()->ObstructionType;
-
-                // A town center is a passable base unit with the solid parts as
-                // annexes (which are not on the map), so the base has to block
-                if (!otherUnit->annexes.empty() && otherUnit->data()->Type >= genie::Unit::BuildingType &&
-                        otherUnit->data()->Class != genie::Unit::Farm) {
-                    obstruction = genie::Unit::BuildingObstruction;
-                } else if (otherUnit->data()->Size.z == 0) {
-                    continue;
-                }
-
-                const bool solidFootprint = obstruction == genie::Unit::BuildingObstruction || obstruction == genie::Unit::MountainObstruction;
-                if (!nearTile && !solidFootprint) {
-                    continue;
-                }
-
-                switch (obstruction) {
-                case genie::Unit::PassableObstruction:
-                case genie::Unit::PassableObstruction2:
-                case genie::Unit::PassableNoOutlineObstruction:
-                    continue;
-                case genie::Unit::BuildingObstruction:
-                case genie::Unit::MountainObstruction: { // TOOD:  apparently uses the selection mask?
-                    // Blocked if we would overlap the footprint of the building
-                    const MapPos &otherPos = otherUnit->position();
-                    const float halfWidth = otherUnit->data()->Size.x * Constants::TILE_SIZE_F + size.x;
-                    const float halfHeight = otherUnit->data()->Size.y * Constants::TILE_SIZE_F + size.y;
-                    if (std::abs(x - otherPos.x) < halfWidth && std::abs(y - otherPos.y) < halfHeight) {
-                        if (useCache) {
-                            m_passable[cacheIndex] = false;
-                        }
-                        return false;
-                    }
-                    break;
-                }
-                case genie::Unit::UnitObstruction:
-                default: {
-                    const MapPos &otherPos = otherUnit->position();
-
-                    const float centreDistance = util::hypot(x - otherPos.x, y - otherPos.y, z - otherPos.z);
-                    const Size otherSize = otherUnit->clearanceSize();
-                    const float clearance = std::max(std::max(size.x, size.y), std::max(otherSize.width, otherSize.height));
-                    if (centreDistance < clearance) {
-                        if (useCache) {
-                            m_passable[cacheIndex] = false;
-                        }
-                        return false;
-                    }
-                    break;
-                }
+                const MapPos &otherPos = otherUnit->position();
+                const float centreDistance = util::hypot(x - otherPos.x, y - otherPos.y, z - otherPos.z);
+                const Size otherSize = otherUnit->clearanceSize();
+                const float clearance = std::max(ownRadius, std::max(otherSize.width, otherSize.height));
+                if (centreDistance < clearance) {
+                    return false;
                 }
             }
         }
     }
 
-    if (useCache) {
-        m_passable[cacheIndex] = true;
-    }
     return true;
-}
-
-void ActionMove::updatePath() noexcept
-{
-#if DEBUG_PATHFINDING
-    testedPoints.clear();
-#endif
-    TIME_THIS;
-
-    resetCache();
-
-    m_path.clear();
-    std::shared_ptr<Unit> unit = m_unit.lock();
-    if (!unit) {
-        WARN << "Lost our unit";
-        return;
-    }
-
-    if (false) { // TODO use this and run the pathfinding in a background thread
-        TIME_THIS;
-        std::vector<MapUnit> mapUnits;
-        MapUnit mapUnit;
-        for (const Unit::Ptr &otherUnit : unit->unitManager().units()) {
-            mapUnit.pos = otherUnit->position();
-            mapUnit.size = otherUnit->data()->ClearanceSize;
-
-            switch (otherUnit->data()->ObstructionType) {
-            case genie::Unit::PassableObstruction:
-            case genie::Unit::PassableObstruction2:
-            case genie::Unit::PassableNoOutlineObstruction:
-                continue;
-            case genie::Unit::BuildingObstruction:
-            case genie::Unit::MountainObstruction: // TOOD:  apparently uses the selection mask?
-                mapUnit.rectangular = true;
-                break;
-            case genie::Unit::UnitObstruction:
-            default:
-                mapUnit.rectangular = false;
-                break;
-            }
-
-            mapUnits.push_back(mapUnit);
-        }
-        DBG << mapUnits.size();
-    }
-
-    TIME_TICK;
-
-    // Fine steps are only affordable over short distances: far away the
-    // search runs out of time before getting around walls and forests, so
-    // start coarser the further we go (in pixels, a tile is 48)
-    const float distance = unit->position().distance(m_destination) / Constants::TILE_SIZE_F;
-    std::vector<int> resolutions;
-    if (distance < 8.f) {
-        resolutions = { 2, 5, 10, 24 };
-    } else if (distance < 30.f) {
-        resolutions = { 5, 12, 24 };
-    } else {
-        resolutions = { 12, 24 };
-    }
-
-    const MapPos originalDestination = m_destination;
-    for (const int coarseness : resolutions) {
-        MapPos newDest = originalDestination;
-        if (!isPassable(newDest.x, newDest.y)) {
-            newDest = findClosestWalkableBorder(unit->position(), originalDestination, coarseness);
-        }
-        m_destination = newDest;
-
-        TIME_TICK;
-        m_path = findPath(unit->position(), newDest, coarseness);
-        if (!m_path.empty()) {
-            break;
-        }
-        DBG << "failed to find path with resolution" << coarseness;
-    }
-
-    TIME_TICK;
-
-    if (m_path.size() == 0) { // NOLINT
-        DBG << "Failed to find path for" << unit->debugName;
-    }
-
-    TIME_TICK;
 }

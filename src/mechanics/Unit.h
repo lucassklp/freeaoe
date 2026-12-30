@@ -172,6 +172,16 @@ struct Unit : public Entity
     /// Check if this click hit the unit (e. g. some units only count hits on opaque pixels)
     virtual bool containsCursorPos(const ScreenPos &pos) const noexcept;
 
+    /// How the cursor (relative to where we are on the screen) hits us: on
+    /// our pixels, or close to them. Units that walk around also count close
+    /// to them, the thin bits (legs, spears) are hard to hit while they move
+    enum class CursorHit {
+        None,
+        Near,
+        OnPixels,
+    };
+    CursorHit cursorHit(const ScreenPos &pos) const noexcept;
+
     /// The size of the selection rect
     Size selectionSize() const noexcept;
 
@@ -230,6 +240,8 @@ struct Unit : public Entity
 
     /// Number of hitpoints left, taking creation progress into account
     float hitpointsLeft() const noexcept;
+    /// Killed (dying or dead), not just unfinished: a foundation has no hit points yet
+    bool wasKilled() const noexcept;
 
     /// Percentage of health left
     float healthLeft() const noexcept;

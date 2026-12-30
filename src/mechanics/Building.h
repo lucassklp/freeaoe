@@ -73,6 +73,17 @@ private:
 
     float productionTime() const noexcept;
 
+    /// Gates open while units of their owner are next to them: the door is an
+    /// annex, and the data has an open and a closed unit for it
+    bool updateGate(const Time time) noexcept;
+    bool gateHasOwnUnitClose() const noexcept;
+    bool m_gateOpen = false;
+    Time m_gateLastUsed = 0;
+    /// What the open door was drawn on, a new graphic (e. g. a new age) is closed again
+    const void *m_gateSprite = nullptr;
+    /// The door annex is on the map and drawn too, so it opens with the gate
+    const genie::Unit *m_closedDoor = nullptr;
+
     void finalizeUnit() noexcept;
     void finalizeResearch() noexcept;
     void attemptStartProduction() noexcept;

@@ -462,6 +462,13 @@ bool Engine::handleKeyEvent(const sf::Event &event, const std::shared_ptr<GameSt
         m_mapRenderer->setGridVisible(!m_mapRenderer->isGridVisible());
         return true;
 
+    case sf::Keyboard::Tab:
+        // Local games only: in a network match each client controls its own player
+        if (m_netMode) {
+            return false;
+        }
+        return switchControlledPlayer(state);
+
     default:
         return false;
     }
@@ -774,6 +781,40 @@ void Engine::showMenu()
     }
     DBG << "showing menu";
 
+}
+
+bool Engine::switchControlledPlayer(const std::shared_ptr<GameState> &state)
+{
+    const std::vector<Player::Ptr> &players = state->players();
+    const Player::Ptr &current = state->humanPlayer();
+    if (players.size() < 2 || !current) {
+        return false;
+    }
+
+    // Next living player after the current one, skipping gaia (id 0)
+    Player::Ptr next;
+    for (size_t step = 1; step < players.size(); step++) {
+        const Player::Ptr &candidate = players[(current->playerId + step) % players.size()];
+        if (candidate && candidate->playerId != UnitManager::GaiaID && candidate->alive) {
+            next = candidate;
+            break;
+        }
+    }
+    if (!next || next == current) {
+        return false;
+    }
+
+    state->unitManager()->setSelectedUnits({});
+    state->setHumanPlayer(next);
+    m_actionPanel->setHumanPlayer(next);
+
+    m_shownVisibility = displayedVisibility(state);
+    m_minimap->setVisibilityMap(m_shownVisibility);
+    m_mapRenderer->setVisibilityMap(m_shownVisibility);
+    m_unitsRenderer->setVisibilityMap(m_shownVisibility);
+
+    DBG << "now controlling player" << next->playerId << next->name;
+    return true;
 }
 
 std::shared_ptr<VisibilityMap> Engine::displayedVisibility(const std::shared_ptr<GameState> &state) const

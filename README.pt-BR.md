@@ -45,8 +45,15 @@ então pessoas e bots podem jogar na mesma partida.
 - `src/actions/ActionConvert.*`: conversão de unidades por monges.
 - `src/tools/mapgen/`: gera um mapa e salva uma imagem de prévia, sem abrir o
   jogo.
+- `src/mechanics/pathfinding/`: busca de caminhos. Um grid de células de
+  16 px com a distância até o obstáculo mais próximo, A* sobre ele, um grafo
+  hierárquico (HPA*) para quando o A* desiste, flow fields para grupos de 8
+  ou mais unidades, e as threads que fazem as buscas. O caminho é entregue um
+  número fixo de updates depois do pedido, então a partida se desenrola igual
+  em qualquer computador.
 - `src/test/net-test.cpp`: testes do protocolo, da visão por time, da
   validação de comandos, da conversão e da condição de vitória.
+- `src/test/path-test.cpp`: testes e medições de tempo da busca de caminhos.
 - `tools/netclient/`: bibliotecas cliente em Python e C#, bots de exemplo e um
   script de demonstração.
 
@@ -93,6 +100,7 @@ Isso gera, em `build/`:
 | `freeaoe` | O jogo: modo normal, servidor (`--server`) ou cliente (`--connect`). |
 | `mapgen` | Gera um mapa e salva uma imagem dele. |
 | `net-test` | Testes da parte de rede (só com `-DBUILD_TESTS=ON`). |
+| `path-test` | Testes da busca de caminhos, precisa dos dados do jogo (só com `-DBUILD_TESTS=ON`). |
 
 Rodando
 -------
@@ -115,6 +123,9 @@ para você escolher a pasta.
 ./build/freeaoe --game-sample=arabia            # mapa gerado
 ./build/freeaoe --scenario-file=arquivo.scx     # um cenário
 ```
+
+Numa partida local, Tab troca o jogador que você controla (a fog, os recursos
+e o painel de ações acompanham), então dá para dar ordens aos dois lados.
 
 ### Partida em rede
 
@@ -154,6 +165,9 @@ Opções úteis do servidor:
 | `--allow-observers` | Aceita clientes `--watch`. |
 | `--log-dir=DIR` | Onde gravar o log da partida (padrão `logs/`). |
 | `--fast-test` | Só para testes: muitos recursos, construção instantânea, eras de 5 s. |
+| `--test-army` | Só para testes: começa na Era Imperial com uma unidade de cada tipo terrestre. |
+| `--all-techs` | Só para testes: todos os jogadores começam com todas as tecnologias da sua civilização pesquisadas. |
+| `--path-threads=N` | Threads que buscam caminhos; 0 busca na thread principal (padrão 2). |
 
 `./build/freeaoe --help` lista todas as opções.
 
@@ -172,6 +186,7 @@ cada jogador, e mostra o log da partida no terminal. Precisa do Python 3 e do
 ```sh
 ./build/net-test                    # protocolo, sem dados do jogo
 ./build/net-test /caminho/para/aoc  # tudo, incluindo os testes com o jogo
+./build/path-test /caminho/para/aoc # busca de caminhos
 ```
 
 Escrevendo um bot
@@ -184,6 +199,13 @@ Escrevendo um bot
   `townCenter.TrainVillagersAsync()`, `monk.ConvertAsync(...)`).
 - **Outra linguagem:** o protocolo completo, com um cliente mínimo só com
   socket UDP, está em [doc/net-api.pt-BR.md](doc/net-api.pt-BR.md).
+
+Como o código está organizado
+-----------------------------
+
+[doc/ARCHITECTURE.pt-BR.md](doc/ARCHITECTURE.pt-BR.md) explica as principais
+classes, o que cada uma faz e quais classes estão por trás de cada coisa do
+jogo (aldeões, prédios, portões, flechas, a névoa, ...).
 
 Aviso legal
 -----------

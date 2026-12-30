@@ -419,6 +419,7 @@ Config::Config(const std::string &applicationName)
             { Config::AllowObservers, "allow-observers", "Let clients connect with --watch to see a player's view (they see that player's team vision)", Config::NoArgument, Config::NotStored },
             { Config::WindowScale, "window-scale", "Draw the window smaller or bigger, e. g. 0.9 (the game still works in 1280x1024)", Config::HasArgument, Config::NotStored },
             { Config::WindowPos, "window-pos", "Where to put the window on the screen, x,y", Config::HasArgument, Config::NotStored },
+            { Config::PathThreads, "path-threads", "Threads that search for paths, 0 searches on the main thread (default 2)", Config::HasArgument, Config::NotStored },
             { Config::Watch, "watch", "Join a network game as an observer of this player id: see exactly what that player sees, no orders", Config::HasArgument, Config::NotStored },
 
 

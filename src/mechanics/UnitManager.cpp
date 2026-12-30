@@ -37,12 +37,17 @@
 #include "mechanics/Player.h"
 #include "resource/Sprite.h"
 #include "Map.h"
+#include "mechanics/pathfinding/FlowField.h"
+#include "mechanics/pathfinding/HierarchicalGraph.h"
+#include "mechanics/pathfinding/PathfindingService.h"
 
 #include <genie/Types.h>
 #include <genie/dat/Unit.h>
 #include <genie/dat/unit/Action.h>
 
 #include <algorithm>
+#include <map>
+#include <tuple>
 #include <utility>
 
 namespace genie {
@@ -76,7 +81,40 @@ void UnitManager::add(const Unit::Ptr &unit, const MapPos &position)
         m_unitsWithActions.add(unit);
     }
 
+    if (m_pathfindingStarted) {
+        prepareWalker(*unit);
+    }
+
     EventManager::unitCreated(unit.get());
+}
+
+void UnitManager::preparePathfinding()
+{
+    std::vector<pathfinding::PathTicket> jobs;
+    for (const Unit::Ptr &unit : m_units) {
+        if (pathfinding::PathTicket job = prepareWalker(*unit)) {
+            jobs.push_back(std::move(job));
+        }
+    }
+    // The workers build them side by side, and so do we
+    for (const pathfinding::PathTicket &job : jobs) {
+        pathfinding::PathfindingService::Inst().wait(job);
+    }
+    m_pathfindingStarted = true;
+}
+
+pathfinding::PathTicket UnitManager::prepareWalker(const Unit &unit)
+{
+    // One graph for each kind of ground and size of the units that walk
+    const genie::Unit *data = unit.data();
+    if (!data || data->Speed <= 0.f || !m_map) {
+        return nullptr;
+    }
+    const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
+    if (!m_pathfindingPrepared.emplace(data->TerrainRestriction, clearance).second) {
+        return nullptr;
+    }
+    return pathfinding::PathfindingService::Inst().prepare(ActionMove::searchRulesFor(unit, *m_map));
 }
 
 void UnitManager::remove(const Unit::Ptr &unit)
@@ -478,6 +516,9 @@ void UnitManager::onRightClick(const ScreenPos &screenPos, const CameraPtr &came
         return;
     }
 
+    // Where the click is, not where the cursor was at the last update
+    onCursorPositionChanged(screenPos, camera);
+
     Player::Ptr humanPlayer = m_humanPlayer.lock();
     if (!humanPlayer) {
         WARN << "human player gone";
@@ -554,18 +595,19 @@ void UnitManager::onRightClick(const ScreenPos &screenPos, const CameraPtr &came
 
     MapPos mapPos = camera->absoluteMapPos(screenPos).clamped(m_map->pixelSize());
 
-    bool movedSomeone = false;
+    std::vector<Unit::Ptr> moving;
     for (const Unit::Ptr &unit : m_selectedUnits) {
         if (unit->playerId() != humanPlayer->playerId) {
             continue;
         }
 
         unit->actions.clearActionQueue();
-        moveUnitTo(unit, mapPos);
-        movedSomeone = true;
+        moving.push_back(unit);
 
         AudioPlayer::instance().playSound(unit->data()->Action.MoveSound, humanPlayer->civilization.id());
     }
+    moveUnitsTo(moving, mapPos);
+    const bool movedSomeone = !moving.empty();
 
     if (movedSomeone) {
         m_moveTargetMarker->moveTo(mapPos);
@@ -702,16 +744,15 @@ void UnitManager::selectUnits(const ScreenRect &selectionRect, const CameraPtr &
     int8_t requiredInteraction = genie::Unit::ObjectInteraction;
     const bool isClick = selectionRect.width < 10 && selectionRect.height < 10;
 
-    for (const Unit::Ptr &unit : m_units) {
+    // A click: what is under the cursor, best first, like for right clicks
+    const UnitVector candidates = isClick ? unitsUnderCursor(selectionRect.bottomRight(), camera) : m_units;
+    for (const Unit::Ptr &unit : candidates) {
         if (!unit->isVisible) {
             continue;
         }
 
         const ScreenPos absoluteUnitPosition = camera->absoluteScreenPos(unit->position());
-        if (!selectionRect.overlaps(unit->screenRect() + absoluteUnitPosition)) {
-            continue;
-        }
-        if (isClick && !unit->containsCursorPos(selectionRect.bottomRight() - absoluteUnitPosition)) {
+        if (!isClick && !selectionRect.overlaps(unit->screenRect() + absoluteUnitPosition)) {
             continue;
         }
         hasHumanPlayer = hasHumanPlayer || unit->playerId() == humanPlayer->playerId;
@@ -736,7 +777,7 @@ void UnitManager::selectUnits(const ScreenRect &selectionRect, const CameraPtr &
     UnitSet newlySelected;
     if (isClick) {
         if (!newSelection.isEmpty()) {
-            const Unit::Ptr mostVisibleUnit = *std::min_element(newSelection.begin(), newSelection.end(), MapPositionSorter());
+            const Unit::Ptr &mostVisibleUnit = newSelection.first();
             if (!previouslySelected.contains(mostVisibleUnit)) {
                 newlySelected.add(mostVisibleUnit);
             }
@@ -769,8 +810,7 @@ void UnitManager::selectUnits(const ScreenRect &selectionRect, const CameraPtr &
 
 
     if (isClick) {
-        const Unit::Ptr mostVisibleUnit = *std::min_element(newSelection.begin(), newSelection.end(), MapPositionSorter());
-        setSelectedUnits({std::move(mostVisibleUnit)});
+        setSelectedUnits({newSelection.first()});
     } else {
         setSelectedUnits(std::move(newSelection.units));
     }
@@ -797,18 +837,9 @@ void UnitManager::updateAvailableActions()
 
 void UnitManager::forEachUnitAt(const ScreenPos &position, const CameraPtr camera, const std::function<bool(const Unit::Ptr &)> &action)
 {
-    std::reverse_iterator<UnitVector::const_iterator> unitIterator;
-    for (unitIterator = m_units.rbegin(); unitIterator != m_units.rend(); unitIterator++) {
-        Unit::Ptr unit = *unitIterator;
-        if (!unit->isVisible) {
-            continue;
-        }
-
-        const ScreenPos relativePosition = position - camera->absoluteScreenPos(unit->position());
-        if (unit->containsCursorPos(relativePosition)) {
-            if (action(unit)) {
-                break;
-            }
+    for (const Unit::Ptr &unit : unitsUnderCursor(position, camera)) {
+        if (action(unit)) {
+            break;
         }
     }
 }
@@ -925,9 +956,66 @@ void UnitManager::enqueueResearch(const genie::Tech *techData, const UnitVector 
     producer->enqueueProduceResearch(techData);
 }
 
+UnitVector UnitManager::unitsUnderCursor(const ScreenPos &pos, const CameraPtr &camera) const
+{
+    struct Candidate {
+        Unit::Ptr unit;
+        Unit::CursorHit hit;
+        float distance; // from the cursor to the middle of it, for the close ones
+    };
+    std::vector<Candidate> candidates;
+    for (const Unit::Ptr &unit : m_units) {
+        if (!unit->isVisible) {
+            continue;
+        }
+        const ScreenPos relativePosition = pos - camera->absoluteScreenPos(unit->position());
+        const Unit::CursorHit hit = unit->cursorHit(relativePosition);
+        if (hit == Unit::CursorHit::None) {
+            continue;
+        }
+        candidates.push_back({unit, hit, unit->renderer().rect().center().distanceTo(relativePosition)});
+    }
+
+    const MapPositionSorter inFront;
+    std::stable_sort(candidates.begin(), candidates.end(), [&inFront](const Candidate &a, const Candidate &b) {
+        if (a.hit != b.hit) {
+            return a.hit > b.hit;
+        }
+        if (a.hit == Unit::CursorHit::Near && a.distance != b.distance) {
+            return a.distance < b.distance;
+        }
+        return inFront(a.unit, b.unit);
+    });
+
+    UnitVector units;
+    units.reserve(candidates.size());
+    for (const Candidate &candidate : candidates) {
+        units.push_back(candidate.unit);
+    }
+    return units;
+}
+
 Unit::Ptr UnitManager::unitAt(const ScreenPos &pos, const CameraPtr &camera, const PlayerAlignment alignment) const
 {
     Player::Ptr humanPlayer = m_humanPlayer.lock();
+    REQUIRE(humanPlayer, return nullptr);
+
+    const auto aligned = [&](const Unit::Ptr &unit) {
+        switch(alignment) {
+        case Allied:
+            return humanPlayer->isAllied(unit->playerId());
+        case Enemy:
+            return !humanPlayer->isAllied(unit->playerId());
+        case NoAlignment:
+        default:
+            return true;
+        }
+    };
+    for (const Unit::Ptr &unit : unitsUnderCursor(pos, camera)) {
+        if (aligned(unit)) {
+            return unit;
+        }
+    }
 
     std::reverse_iterator<UnitVector::const_iterator> unitIterator;
     for (unitIterator = m_units.rbegin(); unitIterator != m_units.rend(); unitIterator++) {
@@ -982,33 +1070,148 @@ void UnitManager::onCursorPositionChanged(const ScreenPos &pos, const CameraPtr 
     Player::Ptr humanPlayer = m_humanPlayer.lock();
     REQUIRE(humanPlayer, return);
 
-    forEachUnitAt(pos, camera, [this](const Unit::Ptr &target) {
-        REQUIRE(target, return false);
-
+    // The first one under the cursor that the selected units can do something
+    // with, the same one a right click goes to
+    for (const Unit::Ptr &target : unitsUnderCursor(pos, camera)) {
         if (m_selectedUnits.size() == 1 && m_selectedUnits.contains(target)) {
-            // because this is a lambda, return instead of continue
-            return false;
+            continue;
         }
 
         // TODO: we could/should probably limit ourselves to m_availableActions, but whatever
+        // Those of ours that can, the others are left alone by the click
         for (const Unit::Ptr &unit : m_selectedUnits) {
+            if (unit->playerId() != humanPlayer->playerId) {
+                continue;
+            }
             Task task = unit->actions.findTaskWithTarget(target);
             if (!task.isValid()) {
-                return false;
+                continue;
             }
             task.target = target;
 
             // TODO: should we check for multiple tasks and prioritize?
             m_tasksUnderCursor.add(task);
         }
-        return false;
-    });
-
+        if (!m_tasksUnderCursor.isEmpty()) {
+            return;
+        }
+    }
 }
 
 void UnitManager::moveUnitTo(const Unit::Ptr &unit, const MapPos &targetPos)
 {
     unit->actions.setCurrentAction(ActionMove::moveUnitTo(unit, targetPos));
+}
+
+void UnitManager::moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos)
+{
+    std::vector<Unit::Ptr> walkers;
+    for (const Unit::Ptr &unit : units) {
+        if (unit && unit->data() && unit->data()->Speed > 0.f) {
+            walkers.push_back(unit);
+        }
+    }
+    if (walkers.size() < GroupMoveMinimum || !m_map) {
+        for (const Unit::Ptr &unit : units) {
+            moveUnitTo(unit, targetPos);
+        }
+        return;
+    }
+
+    // The same however they were picked
+    std::sort(walkers.begin(), walkers.end(), [](const Unit::Ptr &a, const Unit::Ptr &b) { return a->id < b->id; });
+
+    const auto radiusOf = [](const Unit &unit) {
+        return std::max(unit.data()->Size.x, unit.data()->Size.y) * Constants::TILE_SIZE_F;
+    };
+
+    // Spots around the target, for all who walk on the same ground (as far
+    // apart as the biggest of them needs)
+    std::vector<MapPos> destinations(walkers.size(), targetPos);
+    std::map<int, float> areaRadius;
+    std::map<int, std::vector<size_t>> byGround;
+    for (size_t i = 0; i < walkers.size(); i++) {
+        byGround[walkers[i]->data()->TerrainRestriction].push_back(i);
+    }
+    for (const std::pair<const int, std::vector<size_t>> &ground : byGround) {
+        size_t biggest = ground.second[0];
+        for (const size_t i : ground.second) {
+            if (radiusOf(*walkers[i]) > radiusOf(*walkers[biggest])) {
+                biggest = i;
+            }
+        }
+        const pathfinding::SearchRules rules = ActionMove::searchRulesFor(*walkers[biggest], *m_map);
+        const float spacing = 2.f * radiusOf(*walkers[biggest]) + 4.f;
+        const std::vector<MapPos> spots = pathfinding::formationSpots(rules, targetPos, ground.second.size(), spacing);
+
+        std::vector<MapPos> positions;
+        for (const size_t i : ground.second) {
+            positions.push_back(walkers[i]->position());
+        }
+        const std::vector<int> assigned = pathfinding::assignSpots(positions, spots);
+        float radius = spacing;
+        for (size_t k = 0; k < ground.second.size(); k++) {
+            if (assigned[k] < 0) {
+                continue;
+            }
+            MapPos spot = spots[assigned[k]];
+            spot.z = m_map->elevationAt(spot);
+            destinations[ground.second[k]] = spot;
+            radius = std::max(radius, spot.distance(targetPos) + spacing / 2.f);
+        }
+        areaRadius[ground.first] = radius;
+    }
+
+    // One field for each kind of walker there are enough of
+    std::map<std::tuple<int, int, int>, std::vector<size_t>> byWalker;
+    for (size_t i = 0; i < walkers.size(); i++) {
+        const genie::Unit *data = walkers[i]->data();
+        const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
+        byWalker[std::make_tuple(int(data->TerrainRestriction), clearance, walkers[i]->playerId())].push_back(i);
+    }
+    std::vector<pathfinding::PathTicket> fields(walkers.size());
+    for (const std::pair<const std::tuple<int, int, int>, std::vector<size_t>> &kind : byWalker) {
+        if (kind.second.size() < GroupMoveMinimum) {
+            continue;
+        }
+
+        pathfinding::FlowFieldRequest request;
+        request.goal = targetPos;
+        request.goalRadius = areaRadius[std::get<0>(kind.first)];
+
+        // Around all of them and the target, with room to go around things
+        const int areaCells = int(request.goalRadius / pathfinding::CellSize) + 1;
+        request.x0 = pathfinding::ObstacleCells::cellOf(targetPos.x) - areaCells;
+        request.y0 = pathfinding::ObstacleCells::cellOf(targetPos.y) - areaCells;
+        request.x1 = pathfinding::ObstacleCells::cellOf(targetPos.x) + areaCells;
+        request.y1 = pathfinding::ObstacleCells::cellOf(targetPos.y) + areaCells;
+        for (const size_t i : kind.second) {
+            const int x = pathfinding::ObstacleCells::cellOf(walkers[i]->position().x);
+            const int y = pathfinding::ObstacleCells::cellOf(walkers[i]->position().y);
+            request.x0 = std::min(request.x0, x);
+            request.y0 = std::min(request.y0, y);
+            request.x1 = std::max(request.x1, x);
+            request.y1 = std::max(request.y1, y);
+        }
+        const int margin = pathfinding::HierarchicalGraph::ClusterCells;
+        request.x0 -= margin;
+        request.y0 -= margin;
+        request.x1 += margin;
+        request.y1 += margin;
+
+        const pathfinding::PathTicket ticket = pathfinding::PathfindingService::Inst().requestField(ActionMove::searchRulesFor(*walkers[kind.second[0]], *m_map), request);
+        for (const size_t i : kind.second) {
+            fields[i] = ticket;
+        }
+    }
+
+    for (size_t i = 0; i < walkers.size(); i++) {
+        const std::shared_ptr<ActionMove> action = ActionMove::moveUnitTo(walkers[i], destinations[i]);
+        if (action && fields[i]) {
+            action->followField(fields[i]);
+        }
+        walkers[i]->actions.setCurrentAction(action);
+    }
 }
 
 void UnitManager::selectAttackTarget()

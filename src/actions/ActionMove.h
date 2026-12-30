@@ -22,10 +22,9 @@
 
 #include "core/Constants.h"
 
-#include <bitset>
+#include <cstdint>
 #include <memory>
 #include <vector>
-#include <thread>
 
 #define DEBUG_PATHFINDING 0
 
@@ -34,14 +33,16 @@ using UnitPtr = std::shared_ptr<Unit>;
 class Map;
 using MapPtr = std::shared_ptr<Map>;
 
+namespace pathfinding {
+struct SearchRules;
+struct SearchRequest;
+struct SearchResult;
+class PathJob;
+class FlowField;
+}
+
 class ActionMove : public IAction
 {
-    struct MapUnit {
-        MapPos pos;
-        Size size;
-        bool rectangular = false;
-    };
-
 public:
     float maxDistance = 0.f;
 //    float minDistance = 0.f; // TODO: avoid a roundtrip into actionattack if target moves
@@ -58,40 +59,98 @@ public:
     static std::shared_ptr<ActionMove> moveUnitTo(const UnitPtr &unit, const UnitPtr &targetUnit) noexcept;
     static std::shared_ptr<ActionMove> moveUnitTo(const UnitPtr &unit, const Task &task) noexcept;
     const std::vector<MapPos> &path() const noexcept { return m_path; }
+
+    /// Walk down a flow field shared with the rest of the group, instead of
+    /// searching on our own (unless it has no way from where we are)
+    void followField(const std::shared_ptr<pathfinding::PathJob> &fieldTicket) noexcept;
+    /// Whether the path we have came from the field
+    bool followsField() const noexcept { return m_pathFromField; }
+
+    /// What a unit walks through, without the other units
+    static pathfinding::SearchRules searchRulesFor(const Unit &unit, const Map &map) noexcept;
+
+    /// How far apart two units are (in pixels, 0 touching); against a wall
+    /// or a building it is the gap between the two squares, like the
+    /// pathfinding grid sees them
+    static float reachGap(const Unit &unit, const Unit &target) noexcept;
+    /// The grid can't take a unit closer to a wall or a building than a cell
+    /// (and the other units don't stop it from touching them): how much the
+    /// reach has to allow for that, in pixels
+    static float reachSlack(const Unit &target) noexcept;
     genie::ActionType taskType() const noexcept override { return genie::ActionType::MoveTo; }
 
 private:
-    void resetCache() {
-        if (m_passableDirty) {
-            m_passable.reset();
-            m_passableCached.reset();
-            m_passableDirty = false;
-        }
-    }
     ActionMove(MapPos destination, const UnitPtr &unit, const Task &task);
 
     MapPos findClosestWalkableBorder(const MapPos &start, const MapPos &target, int coarseness) noexcept;
 
-    std::vector<MapPos> findPath(MapPos start, MapPos end, int coarseness) noexcept;
-    bool isPassable(const int x, const int y, const bool useCache = false) noexcept;
+    /// Right away, on this thread: for the way around something in the way
+    std::vector<MapPos> findPath(const MapPos &start, const MapPos &end, const bool local) noexcept;
+    pathfinding::SearchRules searchRules(const UnitPtr &unit, const MapPos &around) const noexcept;
+    pathfinding::SearchRequest searchRequest(const MapPos &start, const MapPos &end, const bool local) const noexcept;
+    /// How close to a point on the way is close enough, when it can't be
+    /// stood on (somebody is there)
+    float waypointSlack() const noexcept;
+    /// Whether somebody who isn't walking (so won't be gone soon) stands there
+    bool takenByStandingUnit(const MapPos &pos) noexcept;
+    static std::vector<MapPos> toWalkingOrder(const pathfinding::SearchResult &result, const MapPos &start, const MapPos &end, const bool local) noexcept;
 
-    void updatePath() noexcept;
+    /// Starts looking for a path to m_destination, on the pathfinding threads
+    void requestPath(const bool walkWhileWaiting) noexcept;
+    /// Takes the path asked for; false if it had to ask again
+    bool collectPath() noexcept;
+    /// The path down the field, false if it can't take us
+    bool pathFromField() noexcept;
+    static bool blocksWalking(const Unit &other) noexcept;
+    bool isPassable(const float x, const float y) noexcept;
+    bool isPassableUncached(const float x, const float y, const bool seeUnits) noexcept;
+    /// A unit close by, with nothing solid in between: walked straight
+    /// at, where it is now, instead of along a path to where it was
+    bool canChaseDirectly(const Unit &unit, const Unit &target) const noexcept;
+    bool m_chasing = false;
+    /// Who we are going to: not in our way
+    size_t m_targetId = SIZE_MAX;
+
 
     MapPtr m_map;
     MapPos m_destination;
     std::vector<MapPos> m_path;
-    std::vector<float> m_terrainMoveMultipliers;
+    std::shared_ptr<const std::vector<float>> m_terrainMoveMultipliers;
     float m_speed;
 
     bool m_targetReached = false;
-    std::bitset<Constants::TILE_SIZE * Constants::TILE_SIZE * Constants::MAP_MAX_SIZE * Constants::MAP_MAX_SIZE> m_passable;
-    std::bitset<Constants::TILE_SIZE * Constants::TILE_SIZE * Constants::MAP_MAX_SIZE * Constants::MAP_MAX_SIZE> m_passableCached;
-    bool m_passableDirty = false;
+    float m_halfWidth = 0.f;
+    float m_halfHeight = 0.f;
+    int m_playerId = -1;
 
-    std::thread m_pathfindingThread;
+    // The path being searched for
+    std::shared_ptr<pathfinding::PathJob> m_pendingPath;
+    MapPos m_pendingStart;
+    uint64_t m_pendingVersion = 0;
+    uint64_t m_pathDueAt = 0;
+    uint64_t m_updateCount = 0;
+    bool m_walkWhileWaiting = false;
+    bool m_hadPath = false;
+
+    // The field shared with the group, before and after it is done
+    std::shared_ptr<pathfinding::PathJob> m_fieldTicket;
+    std::shared_ptr<const pathfinding::FlowField> m_field;
+    bool m_waitingForField = false;
+    bool m_pathFromField = false;
+
+    // Other units in the way: since when, and when we last looked for a
+    // way around them
+    Time m_blockedSince = 0;
+    Time m_lastWayAround = 0;
+    Time m_lastRepathForUnits = 0;
+
+    /// Who was standing in the way when we had to look for another way,
+    /// and where: kept out of while they stay there, even when we are too
+    /// far away to see them (or we would go right back)
+    std::vector<std::pair<std::weak_ptr<Unit>, MapPos>> m_blockers;
+    void rememberBlockers(const Unit &unit) noexcept;
     std::weak_ptr<Unit> m_targetUnit;
     MapPos m_lastTargetUnitPosition;
-    MapPos m_prevPathPoint;
     const int m_mapColumns = 0;
     const int m_mapRows = 0;
 };

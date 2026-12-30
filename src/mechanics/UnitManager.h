@@ -21,6 +21,7 @@
 #include <limits>
 #include <genie/dat/Unit.h>
 #include <memory>
+#include <set>
 #include <unordered_set>
 
 #include "Unit.h"
@@ -32,6 +33,9 @@
 struct Player;
 struct Building;
 struct Missile;
+namespace pathfinding {
+struct PathJob;
+}
 struct Camera;
 
 
@@ -165,6 +169,12 @@ public:
     virtual ~UnitManager();
 
     void add(const Unit::Ptr &unit, const MapPos &position);
+
+    /// Builds what the pathfinding needs for the walkers on the map, before
+    /// the game starts: a graph takes long to build, and a search can't wait
+    /// for it while the game runs (it has to come out the same everywhere).
+    /// Walkers of new kinds that come later get theirs built in the background
+    void preparePathfinding();
     void remove(const Unit::Ptr &unit);
     void remove(const DopplegangerEntity::Ptr &unit);
 
@@ -204,8 +214,18 @@ public:
     const TaskSet &availableActions() const { return m_currentActions; }
 
     void onCursorPositionChanged(const ScreenPos &pos, const CameraPtr &camera);
+    /// What is under the cursor, best first: on its pixels before close to
+    /// them, and then the one drawn in front (or the closest)
+    UnitVector unitsUnderCursor(const ScreenPos &pos, const CameraPtr &camera) const;
     const TaskSet &currentActionUnderCursor() const { return m_tasksUnderCursor; }
     void moveUnitTo(const Unit::Ptr &unit, const MapPos &targetPos);
+
+    /// From this many units moved together they spread out around the
+    /// target, and the ones of a kind share one flow field to get there
+    static constexpr size_t GroupMoveMinimum = 8;
+
+    /// Moves them all to around the target, together (see GroupMoveMinimum)
+    void moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos);
     void selectAttackTarget();
     void selectGarrisonTarget();
 
@@ -252,6 +272,12 @@ private:
 
     /// Units (and similar)
     std::unordered_set<std::shared_ptr<Missile>> m_missiles;
+
+    /// Kinds of ground and sizes of walkers the pathfinding has graphs for
+    std::set<std::pair<int, int>> m_pathfindingPrepared;
+    bool m_pathfindingStarted = false;
+    /// Queues the graph for this walker's kind, if it isn't there yet
+    std::shared_ptr<pathfinding::PathJob> prepareWalker(const Unit &unit);
     std::unordered_set<StaticEntity::Ptr> m_staticEntities;
     UnitVector m_units;
     MoveTargetMarker::Ptr m_moveTargetMarker;

@@ -12,12 +12,16 @@
 #include <genie/Types.h>
 #include <genie/dat/Unit.h>
 #include <genie/dat/unit/Combat.h>
+#include <genie/dat/Graphic.h>
 #include <genie/dat/unit/Creatable.h>
 
 #include <math.h>
 #include <stdlib.h>
 #include <algorithm>
 #include <vector>
+
+/// In tiles, a few updates of walking
+static const float MOVING_TARGET_TOLERANCE = 0.25f;
 
 ActionAttack::ActionAttack(const Unit::Ptr &attacker, const Task &task) :
     IAction(IAction::Type::Attack, attacker, task),
@@ -38,7 +42,9 @@ ActionAttack::ActionAttack(const Unit::Ptr &attacker, const Task &task) :
     }
     const int attackGraphic = attacker->data()->Combat.AttackGraphic;
     if (attackGraphic != -1) {
-        m_frameDelay = attacker->data()->Combat.FrameDelay * DataManager::Inst().getGraphic(attackGraphic).FrameDuration;
+        const genie::Graphic &graphic = DataManager::Inst().getGraphic(attackGraphic);
+        m_frameDelay = attacker->data()->Combat.FrameDelay * graphic.FrameDuration;
+        m_swingTime = std::min(graphic.FrameCount * graphic.FrameDuration, attacker->data()->Combat.ReloadTime);
     }
 }
 
@@ -99,26 +105,45 @@ IAction::UpdateResult ActionAttack::update(Time time)
         m_targetPosition = targetUnit->position();
     }
 
+    // In the middle of a swing: stay put and finish it, then go after the
+    // target if it walked away
+    if (m_swung && (time - unit->lastAttackTime) * 0.0015 < m_swingTime) {
+        return IAction::UpdateResult::NotUpdated;
+    }
+
 
     // Need to use this more complex thing because when checking distance to a target
     // we need to find the distance to the closest part of it, not the center of the unit.
+    // Against walls and buildings: the gap between the squares, and what the
+    // pathfinding grid lets us get to
     const float distance = (targetUnit ?
-                unit->distanceTo(targetUnit) :
+                ActionMove::reachGap(*unit, *targetUnit) - ActionMove::reachSlack(*targetUnit) :
                 unit->distanceTo(m_targetPosition)
         ) / Constants::TILE_SIZE; // everything is defined by tile size in the dat files
 
     const bool overlaps = targetUnit ? targetUnit->mapRect().overlaps(unit->mapRect()) :
                                        unit->mapRect().contains(m_targetPosition);
 
+    // A target walking on gets a step further while we stop to attack: a
+    // little more is still in range, or we would walk again and never hit
+    const std::shared_ptr<IAction> targetAction = targetUnit ? targetUnit->actions.currentAction() : nullptr;
+    const float tolerance = (targetAction && targetAction->type == IAction::Type::Move) ? MOVING_TARGET_TOLERANCE : 0.f;
+
     // Check if we are too far away
-    if (!overlaps && distance > unit->data()->Combat.MaxRange) {
+    if (!overlaps && distance > unit->data()->Combat.MaxRange + tolerance) {
         if (!unit->data()->Speed) {
             DBG << "this unit can't move...";
             return IAction::UpdateResult::Failed;
         }
         DBG << unit->debugName << "is too far away" << distance << unit->data()->Combat.MaxRange;
 
-        std::shared_ptr<ActionMove> moveAction = ActionMove::moveUnitTo(unit, targetUnit);
+        // Attacking the ground there is no unit to walk to, only the spot
+        std::shared_ptr<ActionMove> moveAction = targetUnit ?
+                    ActionMove::moveUnitTo(unit, targetUnit) :
+                    ActionMove::moveUnitTo(unit, m_targetPosition, m_task);
+        if (!moveAction) {
+            return IAction::UpdateResult::Failed;
+        }
 
         moveAction->maxDistance = unit->data()->Combat.MaxRange * Constants::TILE_SIZE;
         unit->actions.prependAction(moveAction);
@@ -186,6 +211,7 @@ IAction::UpdateResult ActionAttack::update(Time time)
         return IAction::UpdateResult::Completed;
     }
     unit->lastAttackTime = time;
+    m_swung = true;
 
     if (m_frameDelay > 0) {
         m_firing = true;

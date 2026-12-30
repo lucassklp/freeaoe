@@ -21,6 +21,8 @@
 #include "core/Logger.h"
 #include "core/Types.h"
 
+#include <vector>
+
 #include <memory>
 
 class Sprite;
@@ -82,6 +84,12 @@ public:
 
     virtual void render(IRenderTarget &renderTarget, const ScreenPos screenPos, const RenderType renderpass) noexcept;
 
+    /// Where the parts of the graphic are drawn, relative to it (e. g. the
+    /// posts and the door of a gate), so they can be sorted apart
+    std::vector<ScreenPos> partOffsets() const noexcept;
+    /// Draws only the part at this offset
+    void renderPart(IRenderTarget &renderTarget, const ScreenPos screenPos, const RenderType renderpass, const ScreenPos &partOffset) noexcept;
+
     void setPlayerColor(int playerColor) noexcept;
     int playerColor() const { return m_playerColor; }
     void setCivId(int civId) noexcept { m_civId = civId; }
@@ -91,6 +99,11 @@ public:
     bool setSprite(const int &spriteId) noexcept;
     bool setSprite(const SpritePtr &sprite) noexcept;
     inline const SpritePtr &sprite() const noexcept { return m_sprite; }
+
+    /// Draws some parts with other graphics, by graphic id (e. g. the door of a
+    /// gate opening); true if any part changed
+    bool replaceDeltaGraphics(const std::vector<std::pair<int, int>> &replacements) noexcept;
+    bool hasDeltaGraphic(const int graphicId) const noexcept;
     int spriteId() const noexcept;
 
     ScreenRect rect() const noexcept;
@@ -121,11 +134,14 @@ private:
     const GraphicRender &operator=(const GraphicRender&) = delete;
 
     void maybePlaySound(const float pan, const float volume) noexcept;
+    /// All of it, or only the part at the offset
+    void draw(IRenderTarget &renderTarget, const ScreenPos screenPos, const RenderType renderpass, const ScreenPos *onlyPart) noexcept;
 
     struct GraphicDelta {
         inline bool validForAngle(const float angle) const noexcept;
 
         GraphicRenderPtr graphic;
+        int graphicId = -1;
         ScreenPos offset;
         int angleToDrawOn = -1;
     };
