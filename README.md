@@ -161,6 +161,8 @@ Useful server options:
 | `--allow-observers` | Accept `--watch` clients. |
 | `--log-dir=DIR` | Where to write the match log (default `logs/`). |
 | `--fast-test` | Testing only: lots of resources, instant buildings, 5 second ages. |
+| `--test-army` | Testing only: start in the Imperial Age with one of every land unit. |
+| `--all-techs` | Testing only: every player starts with every technology of its civilization researched. |
 | `--path-threads=N` | Threads that search for paths, 0 searches on the main thread (default 2). |
 
 `./build/freeaoe --help` lists every option.
@@ -193,6 +195,13 @@ Writing a bot
   `townCenter.TrainVillagersAsync()`, `monk.ConvertAsync(...)`).
 - **Another language:** the full protocol, with a minimal client that uses
   only a UDP socket, is in [doc/net-api.md](doc/net-api.md).
+
+How the code is organized
+-------------------------
+
+[doc/ARCHITECTURE.md](doc/ARCHITECTURE.md) explains the main classes, what
+each one does, and which classes are behind each thing in the game
+(villagers, buildings, gates, arrows, the fog, ...).
 
 Legal
 -----

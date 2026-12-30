@@ -165,6 +165,8 @@ Opções úteis do servidor:
 | `--allow-observers` | Aceita clientes `--watch`. |
 | `--log-dir=DIR` | Onde gravar o log da partida (padrão `logs/`). |
 | `--fast-test` | Só para testes: muitos recursos, construção instantânea, eras de 5 s. |
+| `--test-army` | Só para testes: começa na Era Imperial com uma unidade de cada tipo terrestre. |
+| `--all-techs` | Só para testes: todos os jogadores começam com todas as tecnologias da sua civilização pesquisadas. |
 | `--path-threads=N` | Threads que buscam caminhos; 0 busca na thread principal (padrão 2). |
 
 `./build/freeaoe --help` lista todas as opções.
@@ -197,6 +199,13 @@ Escrevendo um bot
   `townCenter.TrainVillagersAsync()`, `monk.ConvertAsync(...)`).
 - **Outra linguagem:** o protocolo completo, com um cliente mínimo só com
   socket UDP, está em [doc/net-api.pt-BR.md](doc/net-api.pt-BR.md).
+
+Como o código está organizado
+-----------------------------
+
+[doc/ARCHITECTURE.pt-BR.md](doc/ARCHITECTURE.pt-BR.md) explica as principais
+classes, o que cada uma faz e quais classes estão por trás de cada coisa do
+jogo (aldeões, prédios, portões, flechas, a névoa, ...).
 
 Aviso legal
 -----------
