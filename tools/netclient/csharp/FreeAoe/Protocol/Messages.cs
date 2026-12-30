@@ -115,6 +115,7 @@ internal sealed class UnitData
 
     // Only sent for own units
     public Stance Stance { get; init; }
+    public Formation Formation { get; init; }
     public byte QueueLength { get; init; }
     public ushort Producing { get; init; } = Wire.NoType;
     public bool ProducingResearch { get; init; }
@@ -192,12 +193,14 @@ internal sealed class SnapshotData
             uint garrisonedIn = r.U32();
 
             var stance = Stance.Aggressive;
+            var formation = Formation.Line;
             byte queueLength = 0, producingResearch = 0;
             ushort producing = Wire.NoType;
             float productionProgress = 0;
             uint targetId = 0;
             if ((flags & UnitFlags.Own) != 0) {
                 stance = (Stance)r.U8();
+                formation = (Formation)r.U8();
                 queueLength = r.U8();
                 producing = r.U16();
                 producingResearch = r.U8();
@@ -210,7 +213,7 @@ internal sealed class SnapshotData
                 X = x, Y = y, Z = z, Angle = angle, Hp = hp, MaxHp = maxHp, Progress = progress,
                 ActionType = actionType, UnitState = unitState, TaskType = taskType,
                 CarryType = carryType, CarryAmount = carryAmount, GarrisonedIn = garrisonedIn,
-                Stance = stance, QueueLength = queueLength, Producing = producing,
+                Stance = stance, Formation = formation, QueueLength = queueLength, Producing = producing,
                 ProducingResearch = producingResearch != 0, ProductionProgress = productionProgress, TargetId = targetId,
             };
         }

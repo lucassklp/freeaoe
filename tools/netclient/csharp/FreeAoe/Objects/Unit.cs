@@ -27,6 +27,7 @@ public class Unit : GameObject
 
     /// <summary>Your own units only, others report Aggressive.</summary>
     public Stance Stance => Data.Stance;
+    public Formation Formation => Data.Formation;
     /// <summary>What it is working on or fighting, your own units only.</summary>
     public GameObject? Target => Data.TargetId == 0 ? null : Game.Find(Data.TargetId);
 

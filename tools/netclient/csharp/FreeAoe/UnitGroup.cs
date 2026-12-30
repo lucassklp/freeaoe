@@ -30,6 +30,8 @@ public sealed class UnitGroup<T> : IReadOnlyList<T> where T : Unit
     public Task<CommandResult> InteractAsync(GameObject target) => Send(CommandType.ActOn, target);
     public Task<CommandResult> GarrisonAsync(Building building) => Send(CommandType.Garrison, building);
     public Task<CommandResult> SetStanceAsync(Stance stance) => Send(CommandType.Stance, param: (byte)stance);
+    /// <summary>Two or more military units re-form in it, in place or on the way.</summary>
+    public Task<CommandResult> SetFormationAsync(Formation formation) => Send(CommandType.Formation, param: (byte)formation);
     public Task<CommandResult> DeleteAsync() => Send(CommandType.Delete);
 
     internal Task<CommandResult> Send(CommandType type, GameObject? target = null, Position? position = null, byte param = 0) =>

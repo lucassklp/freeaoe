@@ -9,7 +9,7 @@ namespace FreeAoe.Protocol;
 internal static class Wire
 {
     public const uint Magic = 0x454F4146; // "FAOE" as bytes
-    public const byte Version = 1;
+    public const byte Version = 2;
     public const int HeaderSize = 24;
     public const ushort NoType = 0xFFFF;
     public const byte NoResource = 0xFF;
@@ -59,6 +59,7 @@ internal enum CommandType : byte
     Ungarrison = 9,
     Delete = 10,
     Resign = 11,
+    Formation = 12,
 }
 
 internal enum EventType : byte

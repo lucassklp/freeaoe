@@ -74,6 +74,15 @@ public enum Stance : byte
     NoAttack = 3,
 }
 
+/// <summary>How a group of military units marches. Line is the default.</summary>
+public enum Formation : byte
+{
+    Line = 0,
+    Box = 1,
+    Staggered = 2,
+    Flank = 3,
+}
+
 public enum TileVisibility : byte
 {
     /// <summary>Your team never saw it.</summary>

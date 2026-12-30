@@ -32,7 +32,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 # Protocol constants (same values as src/net/NetProtocol.h)
 
 MAGIC = 0x454F4146  # "FAOE"
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 DEFAULT_PORT = 27015
 HEADER = struct.Struct("<IBBHIIII")  # magic, version, type, reserved, token, seq, ack, ackBits
 HEADER_SIZE = HEADER.size  # 24
@@ -91,6 +91,7 @@ class CommandType:
     UNGARRISON = 9
     DELETE = 10
     RESIGN = 11
+    FORMATION = 12
 
 
 class ResultCode:
@@ -126,6 +127,13 @@ class Stance:
     DEFENSIVE = 1
     STAND_GROUND = 2
     NO_ATTACK = 3
+
+
+class Formation:
+    LINE = 0
+    BOX = 1
+    STAGGERED = 2
+    FLANK = 3
 
 
 class TileVisibility:
@@ -241,6 +249,7 @@ class Unit:
     garrisoned_in: int
     # Only filled for own units
     stance: int = 0
+    formation: int = 0  # Formation; only military units use it
     queue_length: int = 0
     producing: int = NO_TYPE
     producing_research: bool = False
@@ -383,8 +392,8 @@ def parse_snapshot(data: bytes) -> Snapshot:
         unit = Unit(uid, type_id, owner, flags, x, y, z, angle, hp, max_hp, progress,
                     action_type, unit_state, task_type, carry_type, carry_amount, garrisoned_in)
         if flags & UnitFlags.OWN:
-            (unit.stance, unit.queue_length, unit.producing, producing_research,
-             unit.production_progress, unit.target_id) = r.take("BBHBfI")
+            (unit.stance, unit.formation, unit.queue_length, unit.producing, producing_research,
+             unit.production_progress, unit.target_id) = r.take("BBBHBfI")
             unit.producing_research = bool(producing_research)
         units.append(unit)
     return Snapshot(number, game_time, player_id, food, wood, gold, stone, pop_used, pop_cap, age,
@@ -655,6 +664,10 @@ class AoeClient:
 
     def stance(self, units: Iterable[int], stance: int) -> CommandFuture:
         return self._command(CommandType.STANCE, units=units, param=stance)
+
+    def formation(self, units: Iterable[int], formation: int) -> CommandFuture:
+        """Two or more military units re-form in it, in place or on the way."""
+        return self._command(CommandType.FORMATION, units=units, param=formation)
 
     def garrison(self, units: Iterable[int], building: int) -> CommandFuture:
         return self._command(CommandType.GARRISON, units=units, target=building)
