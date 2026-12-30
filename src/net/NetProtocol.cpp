@@ -40,6 +40,7 @@ const char *commandTypeName(const CommandType type)
     case CommandType::Ungarrison: return "UNGARRISON";
     case CommandType::Delete: return "DELETE";
     case CommandType::Resign: return "RESIGN";
+    case CommandType::Formation: return "FORMATION";
     }
     return "UNKNOWN";
 }
@@ -466,6 +467,7 @@ void SnapshotMsg::write(ByteWriter &w) const
         w.u32(u.garrisonedIn);
         if (u.flags & UnitFlags::Own) {
             w.u8(u.stance);
+            w.u8(u.formation);
             w.u8(u.queueLength);
             w.u16(u.producing);
             w.u8(u.producingResearch);
@@ -536,6 +538,7 @@ bool SnapshotMsg::read(ByteReader &r)
         u.garrisonedIn = r.u32();
         if (u.flags & UnitFlags::Own) {
             u.stance = r.u8();
+            u.formation = r.u8();
             u.queueLength = r.u8();
             u.producing = r.u16();
             u.producingResearch = r.u8();

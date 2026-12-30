@@ -51,6 +51,7 @@ private:
     Result research(const int playerId, const CommandMsg &command);
     Result stop(const int playerId, const CommandMsg &command);
     Result stance(const int playerId, const CommandMsg &command);
+    Result formation(const int playerId, const CommandMsg &command);
     Result garrison(const int playerId, const CommandMsg &command);
     Result ungarrison(const int playerId, const CommandMsg &command);
     Result deleteUnits(const int playerId, const CommandMsg &command);

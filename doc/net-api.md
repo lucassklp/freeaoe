@@ -131,7 +131,7 @@ Every datagram, in both directions, starts with these 24 bytes:
 | Offset | Type | Field | Value |
 |---|---|---|---|
 | 0 | u32 | `magic` | `0x454F4146`. As bytes: `46 41 4f 45` ("FAOE"). |
-| 4 | u8 | `version` | `1` |
+| 4 | u8 | `version` | `2` |
 | 5 | u8 | `type` | Message type (section 5). |
 | 6 | u16 | `reserved` | `0` |
 | 8 | u32 | `token` | Session token, received in WELCOME. `0` before that. |
@@ -311,7 +311,7 @@ All commands use the same layout. Fields a command doesn't use are sent as
 |---|---|---|---|
 | 0 | u32 | `commandId` | Chosen by the client and returned in CMD_RESULT. Use a counter. |
 | 4 | u8 | `type` | Command type (section 11). |
-| 5 | u8 | `param` | STANCE: the stance. BUILD: the orientation (usually 0). |
+| 5 | u8 | `param` | STANCE: the stance. FORMATION: the formation. BUILD: the orientation (usually 0). |
 | 6 | u16 | `typeId` | BUILD/TRAIN: unit type id. RESEARCH: research id. |
 | 8 | u16 | `count` | TRAIN: how many units (1 to 20). |
 | 10 | u32 | `target` | ACT_ON/GARRISON: target unit. TRAIN/RESEARCH/UNGARRISON: the building. |
@@ -526,7 +526,7 @@ Example: `02 00 00 00  00 05 00  02 03 00` is two runs, five `0` and three
 
 ### 10.4 Unit
 
-The first 49 bytes are always present. The next 13 are only present for
+The first 49 bytes are always present. The next 14 are only present for
 **your own** units, that is, when bit 0 of `flags` is set.
 
 | Offset | Type | Field | Description |
@@ -550,19 +550,20 @@ The first 49 bytes are always present. The next 13 are only present for
 | 45 | u32 | `garrisonedIn` | Id of the building it is garrisoned in, or `0`. |
 | | | | **Only for your own units (`flags & 1`):** |
 | 49 | u8 | `stance` | Table 12.5. |
-| 50 | u8 | `queueLength` | Items in the production queue (buildings). |
-| 51 | u16 | `producing` | Unit type or research being produced; `0xFFFF` = nothing. |
-| 53 | u8 | `producingResearch` | `1` if `producing` is a research. |
-| 54 | f32 | `productionProgress` | 0 to 1. |
-| 58 | u32 | `targetId` | Current target, or `0`. |
+| 50 | u8 | `formation` | Table 12.11. `0` (Line) until a FORMATION changes it; only military units use it. |
+| 51 | u8 | `queueLength` | Items in the production queue (buildings). |
+| 52 | u16 | `producing` | Unit type or research being produced; `0xFFFF` = nothing. |
+| 54 | u8 | `producingResearch` | `1` if `producing` is a research. |
+| 55 | f32 | `productionProgress` | 0 to 1. |
+| 59 | u32 | `targetId` | Current target, or `0`. |
 
-Each unit takes 49 bytes, or 62 if it is your own.
+Each unit takes 49 bytes, or 63 if it is your own.
 
 ### 10.5 Which units are sent
 
 | Unit | When it is sent | Fields |
 |---|---|---|
-| Your own | Always. | All (62 bytes). |
+| Your own | Always. | All (63 bytes). |
 | Ally's | Always. | The 49 visual bytes. |
 | Enemy's or Gaia's | Only if it is on a tile the team can see. | The 49 visual bytes. |
 
@@ -591,6 +592,7 @@ column are sent as `0`.
 | 9 | UNGARRISON | `target` = building, `units` (empty = all) | Takes units out of the building. |
 | 10 | DELETE | `units` | Kills your own units. |
 | 11 | RESIGN | (none) | Resigns from the match. |
+| 12 | FORMATION | `units`, `param` = formation | Gives them the formation (table 12.11). Two or more military units re-form in it: where they stand, or, if they are marching together, on the way to the same spot. |
 
 **ACT_ON picks the task from the target:**
 
@@ -645,7 +647,7 @@ column are sent as `0`.
 | 6 | `invalid_type` | A type these units don't build or this building doesn't train; not a building; unknown research. |
 | 7 | `no_task` | The units have nothing to do with this target. |
 | 8 | `not_running` | The match hasn't started or the player has already been defeated. |
-| 9 | `invalid_command` | No units, unknown command type, more than 200 units, garrisoned unit, invalid stance. |
+| 9 | `invalid_command` | No units, unknown command type, more than 200 units, garrisoned unit, invalid stance or formation. |
 | 10 | `not_available` | Building not finished; research unavailable. |
 | 11 | `cant_convert` | The target is a building or a monk, or the monk is resting. |
 
@@ -678,7 +680,7 @@ column are sent as `0`.
 
 | Bit | Mask | Meaning |
 |---|---|---|
-| 0 | `0x01` | Your own. The 13 extra bytes are present. |
+| 0 | `0x01` | Your own. The 14 extra bytes are present. |
 | 1 | `0x02` | An ally's. |
 | 2 | `0x04` | An enemy's. |
 | 3 | `0x08` | Gaia's. |
@@ -744,6 +746,21 @@ villager, compare against all of these ids:
 
 The other ids are in the game's `.dat`, and Advanced Genie Editor shows them
 all.
+
+### 12.11 Formation (FORMATION `param` and `formation` in the snapshot)
+
+| Value | Formation |
+|---|---|
+| 0 | Line (the default). Melee in front, ranged behind, monks and siege at the back. |
+| 1 | Box: melee on the outside, ranged inside them, support in the middle. |
+| 2 | Staggered: Line with the units spread out (against area damage). |
+| 3 | Flank: the Line split into two groups side by side. |
+
+Every military unit starts in Line. When two or more military units get a
+MOVE, they form up where they stand in the formation of the unit with the
+lowest id, then march at the speed of the slowest one. A unit that gets
+another order, or attacks, leaves the formation. Villagers, ships and a
+single unit walk as before.
 
 ---
 
@@ -827,7 +844,7 @@ def send(msg_type, payload=b"", reliable=False):
     seq = 0
     if reliable:
         seq, next_seq = next_seq, next_seq + 1
-    datagram = HEADER.pack(0x454F4146, 1, msg_type, 0, token, seq, received, 0) + payload
+    datagram = HEADER.pack(0x454F4146, 2, msg_type, 0, token, seq, received, 0) + payload
     if reliable:
         pending[seq] = [datagram, time.monotonic()]
     sock.sendto(datagram, SERVER)
@@ -851,7 +868,7 @@ def receive():
     if not data or len(data) < 24:
         return None
     magic, version, msg_type, _, _, seq, ack, _ = HEADER.unpack_from(data)
-    if magic != 0x454F4146 or version != 1:
+    if magic != 0x454F4146 or version != 2:
         return None
     for s in [s for s in pending if s <= ack]:         # acknowledged by the server
         del pending[s]
@@ -876,7 +893,7 @@ def parse_units(snapshot):
     for _ in range(n):
         uid, type_id, owner, flags, x, y = struct.unpack_from("<IHBBff", snapshot, o)
         units.append((uid, type_id, flags, x, y))
-        o += 62 if flags & 1 else 49
+        o += 63 if flags & 1 else 49
     return units
 
 # 1. HELLO until WELCOME arrives

@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include <limits>
+
 #include "actions/IAction.h"
 
 #include "core/Constants.h"
@@ -59,6 +61,32 @@ public:
     static std::shared_ptr<ActionMove> moveUnitTo(const UnitPtr &unit, const UnitPtr &targetUnit) noexcept;
     static std::shared_ptr<ActionMove> moveUnitTo(const UnitPtr &unit, const Task &task) noexcept;
     const std::vector<MapPos> &path() const noexcept { return m_path; }
+    const MapPos &destination() const noexcept { return m_destination; }
+
+    /// Walks no faster than this (in the data's speed units), e. g. to keep
+    /// up with the slowest of a formation; the unit's own speed still caps it
+    void setSpeedLimit(const float speed) noexcept { m_speedLimit = speed; }
+    float speedLimit() const noexcept { return m_speedLimit; }
+
+    /// Whether it is over, it got there or it gave up (see failed())
+    bool finished() const noexcept { return m_finished; }
+    bool failed() const noexcept { return m_failed; }
+
+    /// How far there is still to walk from the position, along the path we
+    /// have (straight there while there is none yet)
+    float distanceLeft(const MapPos &from) const noexcept;
+
+    /// Keeps out of the ones that stood in the way of another walk too (as
+    /// long as they stay there), e. g. for a new walk after that one got stuck
+    void keepBlockersFrom(const ActionMove &other) noexcept;
+    /// The ones standing around the unit now are in the way
+    void rememberBlockersAround() noexcept;
+
+    /// Walking with a group (e. g. a formation): the others of it walking
+    /// too go the same way, so a way isn't looked for around them (they
+    /// are still bumped into), unless they are about to stop
+    void setGroup(const void *group) noexcept { m_group = group; }
+    const void *group() const noexcept { return m_group; }
 
     /// Walk down a flow field shared with the rest of the group, instead of
     /// searching on our own (unless it has no way from where we are)
@@ -82,6 +110,8 @@ public:
 private:
     ActionMove(MapPos destination, const UnitPtr &unit, const Task &task);
 
+    UpdateResult step(Time time) noexcept;
+
     MapPos findClosestWalkableBorder(const MapPos &start, const MapPos &target, int coarseness) noexcept;
 
     /// Right away, on this thread: for the way around something in the way
@@ -102,6 +132,9 @@ private:
     /// The path down the field, false if it can't take us
     bool pathFromField() noexcept;
     static bool blocksWalking(const Unit &other) noexcept;
+    /// One of our group, walking with it
+    bool isWalkingTeammate(const Unit &other) const noexcept;
+    const void *m_group = nullptr;
     bool isPassable(const float x, const float y) noexcept;
     bool isPassableUncached(const float x, const float y, const bool seeUnits) noexcept;
     /// A unit close by, with nothing solid in between: walked straight
@@ -117,6 +150,9 @@ private:
     std::vector<MapPos> m_path;
     std::shared_ptr<const std::vector<float>> m_terrainMoveMultipliers;
     float m_speed;
+    float m_speedLimit = std::numeric_limits<float>::infinity();
+    bool m_finished = false;
+    bool m_failed = false;
 
     bool m_targetReached = false;
     float m_halfWidth = 0.f;

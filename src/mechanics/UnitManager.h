@@ -20,10 +20,12 @@
 
 #include <limits>
 #include <genie/dat/Unit.h>
+#include <map>
 #include <memory>
 #include <set>
 #include <unordered_set>
 
+#include "Formation.h"
 #include "Unit.h"
 #include "UnitCommandSink.h"
 
@@ -224,8 +226,22 @@ public:
     /// target, and the ones of a kind share one flow field to get there
     static constexpr size_t GroupMoveMinimum = 8;
 
-    /// Moves them all to around the target, together (see GroupMoveMinimum)
+    /// Moves them all to around the target, together: the soldiers (two or
+    /// more that Formation::canJoin) in their formation, the others spread
+    /// out around it (see GroupMoveMinimum)
     void moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos);
+
+    /// Gives them that formation, and they form up in it where they are
+    /// (or, if they were marching in one, on the way)
+    void setFormation(const std::vector<Unit::Ptr> &units, const FormationType type);
+
+    /// The formations on the move, oldest first
+    const std::vector<std::shared_ptr<Formation>> &formations() const { return m_formations; }
+
+    /// One flow field for each kind of walker there are at least
+    /// GroupMoveMinimum of, to the goal and the area around it (by kind of
+    /// ground); for each walker its field, or null
+    static std::vector<std::shared_ptr<pathfinding::PathJob>> requestGroupFields(const std::vector<Unit::Ptr> &walkers, const MapPos &goal, const std::map<int, float> &goalRadius, const Map &map);
     void selectAttackTarget();
     void selectGarrisonTarget();
 
@@ -257,6 +273,10 @@ private:
     void onUnitDiscovered(Player *player, Unit *unit) override;
 
     void updateBuildingToPlace();
+    /// Spread out around the target, not in formation
+    void moveLooseUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos);
+    /// Takes them out of the formations they are in
+    void leaveFormations(const std::vector<Unit::Ptr> &units);
     void placeBuilding(const UnplacedBuilding &building);
     void updateAvailableActions();
 
@@ -281,6 +301,7 @@ private:
     std::unordered_set<StaticEntity::Ptr> m_staticEntities;
     UnitVector m_units;
     MoveTargetMarker::Ptr m_moveTargetMarker;
+    std::vector<std::shared_ptr<Formation>> m_formations;
 
     /// Players info
     std::vector<std::weak_ptr<Player>> m_players;

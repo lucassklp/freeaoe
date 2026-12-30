@@ -332,6 +332,16 @@ bool UnitManager::update(Time time)
         }
     }
 
+    // Formations first: they set how fast their members walk in this update
+    if (m_simulationEnabled) {
+        for (const std::shared_ptr<Formation> &formation : m_formations) {
+            formation->update(time);
+        }
+        m_formations.erase(std::remove_if(m_formations.begin(), m_formations.end(), [](const std::shared_ptr<Formation> &formation) {
+            return formation->isDone();
+        }), m_formations.end());
+    }
+
     // Clean up dead units
     UnitVector::iterator unitIterator = m_units.begin();
     while (unitIterator != m_units.end()) {
@@ -1105,6 +1115,168 @@ void UnitManager::moveUnitTo(const Unit::Ptr &unit, const MapPos &targetPos)
 
 void UnitManager::moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos)
 {
+    leaveFormations(units);
+
+    std::vector<Unit::Ptr> soldiers;
+    std::vector<Unit::Ptr> others;
+    for (const Unit::Ptr &unit : units) {
+        if (unit && Formation::canJoin(*unit)) {
+            soldiers.push_back(unit);
+        } else {
+            others.push_back(unit);
+        }
+    }
+
+    if (soldiers.size() >= 2 && m_map) {
+        // All in the formation of the first of them
+        const Unit::Ptr &first = *std::min_element(soldiers.begin(), soldiers.end(), [](const Unit::Ptr &a, const Unit::Ptr &b) { return a->id < b->id; });
+        const FormationType type = first->formation;
+        for (const Unit::Ptr &unit : soldiers) {
+            unit->formation = type;
+        }
+        const std::shared_ptr<Formation> formation = Formation::create(type, soldiers, targetPos, m_map);
+        if (formation) {
+            m_formations.push_back(formation);
+        } else {
+            others.insert(others.end(), soldiers.begin(), soldiers.end());
+        }
+    } else {
+        others.insert(others.end(), soldiers.begin(), soldiers.end());
+    }
+
+    if (!others.empty()) {
+        moveLooseUnitsTo(others, targetPos);
+    }
+}
+
+void UnitManager::setFormation(const std::vector<Unit::Ptr> &units, const FormationType type)
+{
+    std::vector<Unit::Ptr> soldiers;
+    for (const Unit::Ptr &unit : units) {
+        if (!unit) {
+            continue;
+        }
+        unit->formation = type;
+        if (Formation::canJoin(*unit)) {
+            soldiers.push_back(unit);
+        }
+    }
+    if (soldiers.size() < 2 || !m_map) {
+        return;
+    }
+
+    // Marching somewhere together: on there, in the new formation
+    std::shared_ptr<Formation> marching;
+    for (const std::shared_ptr<Formation> &formation : m_formations) {
+        if (formation->isDone()) {
+            continue;
+        }
+        bool all = true;
+        for (const Unit::Ptr &unit : soldiers) {
+            if (!formation->contains(*unit)) {
+                all = false;
+                break;
+            }
+        }
+        if (all) {
+            marching = formation;
+            break;
+        }
+    }
+
+    leaveFormations(soldiers);
+    std::shared_ptr<Formation> formation;
+    if (marching) {
+        formation = Formation::create(type, soldiers, marching->target(), m_map, marching->facing());
+    } else {
+        // Where they are, turned the way most of them look
+        MapPos center;
+        float x = 0.f, y = 0.f;
+        for (const Unit::Ptr &unit : soldiers) {
+            center.x += unit->position().x;
+            center.y += unit->position().y;
+            // The angle is on the screen, back to the map
+            const ScreenPos screenDirection(std::cos(unit->angle()), std::sin(unit->angle()));
+            const MapPos direction = screenDirection.toMap();
+            const float length = std::hypot(direction.x, direction.y);
+            if (length > 0.f) {
+                x += direction.x / length;
+                y += direction.y / length;
+            }
+        }
+        center.x /= soldiers.size();
+        center.y /= soldiers.size();
+        center.z = m_map->elevationAt(center);
+        const float facing = (x != 0.f || y != 0.f) ? std::atan2(y, x) : 0.f;
+        formation = Formation::create(type, soldiers, center, m_map, facing);
+    }
+    if (formation) {
+        m_formations.push_back(formation);
+    }
+}
+
+void UnitManager::leaveFormations(const std::vector<Unit::Ptr> &units)
+{
+    for (const std::shared_ptr<Formation> &formation : m_formations) {
+        for (const Unit::Ptr &unit : units) {
+            if (unit) {
+                formation->remove(*unit);
+            }
+        }
+    }
+}
+
+std::vector<pathfinding::PathTicket> UnitManager::requestGroupFields(const std::vector<Unit::Ptr> &walkers, const MapPos &targetPos, const std::map<int, float> &areaRadius, const Map &map)
+{
+    // One field for each kind of walker there are enough of
+    std::map<std::tuple<int, int, int>, std::vector<size_t>> byWalker;
+    for (size_t i = 0; i < walkers.size(); i++) {
+        const genie::Unit *data = walkers[i]->data();
+        const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
+        byWalker[std::make_tuple(int(data->TerrainRestriction), clearance, walkers[i]->playerId())].push_back(i);
+    }
+    std::vector<pathfinding::PathTicket> fields(walkers.size());
+    for (const std::pair<const std::tuple<int, int, int>, std::vector<size_t>> &kind : byWalker) {
+        if (kind.second.size() < GroupMoveMinimum) {
+            continue;
+        }
+
+        pathfinding::FlowFieldRequest request;
+        request.goal = targetPos;
+        const std::map<int, float>::const_iterator radius = areaRadius.find(std::get<0>(kind.first));
+        request.goalRadius = radius != areaRadius.end() ? radius->second : 0.f;
+
+        // Around all of them and the target, with room to go around things
+        const int areaCells = int(request.goalRadius / pathfinding::CellSize) + 1;
+        request.x0 = pathfinding::ObstacleCells::cellOf(targetPos.x) - areaCells;
+        request.y0 = pathfinding::ObstacleCells::cellOf(targetPos.y) - areaCells;
+        request.x1 = pathfinding::ObstacleCells::cellOf(targetPos.x) + areaCells;
+        request.y1 = pathfinding::ObstacleCells::cellOf(targetPos.y) + areaCells;
+        for (const size_t i : kind.second) {
+            const int x = pathfinding::ObstacleCells::cellOf(walkers[i]->position().x);
+            const int y = pathfinding::ObstacleCells::cellOf(walkers[i]->position().y);
+            request.x0 = std::min(request.x0, x);
+            request.y0 = std::min(request.y0, y);
+            request.x1 = std::max(request.x1, x);
+            request.y1 = std::max(request.y1, y);
+        }
+        const int margin = pathfinding::HierarchicalGraph::ClusterCells;
+        request.x0 -= margin;
+        request.y0 -= margin;
+        request.x1 += margin;
+        request.y1 += margin;
+
+        const pathfinding::PathTicket ticket = pathfinding::PathfindingService::Inst().requestField(ActionMove::searchRulesFor(*walkers[kind.second[0]], map), request);
+        for (const size_t i : kind.second) {
+            fields[i] = ticket;
+        }
+    }
+
+    return fields;
+}
+
+void UnitManager::moveLooseUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos &targetPos)
+{
     std::vector<Unit::Ptr> walkers;
     for (const Unit::Ptr &unit : units) {
         if (unit && unit->data() && unit->data()->Speed > 0.f) {
@@ -1162,48 +1334,7 @@ void UnitManager::moveUnitsTo(const std::vector<Unit::Ptr> &units, const MapPos 
         areaRadius[ground.first] = radius;
     }
 
-    // One field for each kind of walker there are enough of
-    std::map<std::tuple<int, int, int>, std::vector<size_t>> byWalker;
-    for (size_t i = 0; i < walkers.size(); i++) {
-        const genie::Unit *data = walkers[i]->data();
-        const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
-        byWalker[std::make_tuple(int(data->TerrainRestriction), clearance, walkers[i]->playerId())].push_back(i);
-    }
-    std::vector<pathfinding::PathTicket> fields(walkers.size());
-    for (const std::pair<const std::tuple<int, int, int>, std::vector<size_t>> &kind : byWalker) {
-        if (kind.second.size() < GroupMoveMinimum) {
-            continue;
-        }
-
-        pathfinding::FlowFieldRequest request;
-        request.goal = targetPos;
-        request.goalRadius = areaRadius[std::get<0>(kind.first)];
-
-        // Around all of them and the target, with room to go around things
-        const int areaCells = int(request.goalRadius / pathfinding::CellSize) + 1;
-        request.x0 = pathfinding::ObstacleCells::cellOf(targetPos.x) - areaCells;
-        request.y0 = pathfinding::ObstacleCells::cellOf(targetPos.y) - areaCells;
-        request.x1 = pathfinding::ObstacleCells::cellOf(targetPos.x) + areaCells;
-        request.y1 = pathfinding::ObstacleCells::cellOf(targetPos.y) + areaCells;
-        for (const size_t i : kind.second) {
-            const int x = pathfinding::ObstacleCells::cellOf(walkers[i]->position().x);
-            const int y = pathfinding::ObstacleCells::cellOf(walkers[i]->position().y);
-            request.x0 = std::min(request.x0, x);
-            request.y0 = std::min(request.y0, y);
-            request.x1 = std::max(request.x1, x);
-            request.y1 = std::max(request.y1, y);
-        }
-        const int margin = pathfinding::HierarchicalGraph::ClusterCells;
-        request.x0 -= margin;
-        request.y0 -= margin;
-        request.x1 += margin;
-        request.y1 += margin;
-
-        const pathfinding::PathTicket ticket = pathfinding::PathfindingService::Inst().requestField(ActionMove::searchRulesFor(*walkers[kind.second[0]], *m_map), request);
-        for (const size_t i : kind.second) {
-            fields[i] = ticket;
-        }
-    }
+    const std::vector<pathfinding::PathTicket> fields = requestGroupFields(walkers, targetPos, areaRadius, *m_map);
 
     for (size_t i = 0; i < walkers.size(); i++) {
         const std::shared_ptr<ActionMove> action = ActionMove::moveUnitTo(walkers[i], destinations[i]);

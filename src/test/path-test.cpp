@@ -7,6 +7,7 @@
 #include "core/Logger.h"
 #include "debug/GeneratedMapGame.h"
 #include "global/Config.h"
+#include "mechanics/Formation.h"
 #include "mechanics/GameState.h"
 #include "mechanics/Map.h"
 #include "mechanics/Player.h"
@@ -32,6 +33,7 @@
 #include <genie/dat/Unit.h>
 
 #include <chrono>
+#include <map>
 #include <queue>
 #include <random>
 #include <cmath>
@@ -1218,7 +1220,7 @@ Time walkAll(GameState &state, const std::vector<Unit::Ptr> &units, const MapPos
     }
     for (const Unit::Ptr &unit : units) {
         if (!quiet && unit->position().distance(target) >= closeEnough) {
-            std::cerr << "  " << unit->debugName << " stopped at " << unit->position() << ", target " << target << std::endl;
+            std::cerr << "  " << unit->debugName << " stopped at " << unit->position() << ", target " << target << (unit->actions.currentAction() ? ", still walking" : ", idle") << std::endl;
         }
     }
     return 0;
@@ -1253,6 +1255,310 @@ void testBlockedByStandingUnits()
     const Time took = walkAll(state, soldiers, target, 5 * Tile, 90000);
     std::cout << "  10 soldiers around archers standing in the way: " << (took ? "there after " + std::to_string(took / 1000) + " s" : "not all there after 90 s") << std::endl;
     CHECK(took > 0);
+}
+
+/// The shapes, without a map
+void testFormationLayouts()
+{
+    const float spacing = 24.f;
+    const auto all = [](const Formation::RankSlots &slots) {
+        std::vector<MapPos> result;
+        for (const std::vector<MapPos> &rank : slots) {
+            result.insert(result.end(), rank.begin(), rank.end());
+        }
+        return result;
+    };
+    const auto closestPair = [](const std::vector<MapPos> &spots) {
+        float closest = 1e9f;
+        for (size_t i = 0; i < spots.size(); i++) {
+            for (size_t j = i + 1; j < spots.size(); j++) {
+                closest = std::min(closest, util::hypot(spots[i].x - spots[j].x, spots[i].y - spots[j].y));
+            }
+        }
+        return closest;
+    };
+    const auto minMax = [](const std::vector<MapPos> &spots, const bool alongX) {
+        float lo = 1e9f, hi = -1e9f;
+        for (const MapPos &spot : spots) {
+            lo = std::min(lo, alongX ? spot.x : spot.y);
+            hi = std::max(hi, alongX ? spot.x : spot.y);
+        }
+        return std::make_pair(lo, hi);
+    };
+
+    // 6 melee, 6 ranged, 2 siege
+    const Formation::RankCounts mixed = { 6, 6, 2 };
+
+    const Formation::RankSlots line = Formation::layout(FormationType::Line, mixed, spacing);
+    CHECK(line[Formation::Front].size() == 6 && line[Formation::Middle].size() == 6 && line[Formation::Back].size() == 2);
+    // The front is +x: melee ahead of the archers, the archers ahead of the siege
+    const bool lineRanks = minMax(line[Formation::Front], true).first > minMax(line[Formation::Middle], true).second &&
+                           minMax(line[Formation::Middle], true).first > minMax(line[Formation::Back], true).second;
+    const float lineWidth = minMax(all(line), false).second - minMax(all(line), false).first;
+    const float lineDepth = minMax(all(line), true).second - minMax(all(line), true).first;
+    std::cout << "  line of 6+6+2: " << lineWidth / spacing + 1 << " wide, " << lineDepth / spacing + 1 << " deep, "
+              << (lineRanks ? "melee in front, siege at the back" : "ranks mixed up") << std::endl;
+    CHECK(lineRanks);
+    CHECK(lineWidth > lineDepth);
+    CHECK(closestPair(all(line)) >= spacing - 0.01f);
+
+    const Formation::RankSlots staggered = Formation::layout(FormationType::Staggered, mixed, spacing);
+    CHECK(all(staggered).size() == 14);
+    std::cout << "  staggered: closest two " << closestPair(all(staggered)) / spacing << " spacings apart" << std::endl;
+    CHECK(closestPair(all(staggered)) >= 1.4f * spacing);
+
+    const Formation::RankSlots box = Formation::layout(FormationType::Box, { 12, 4, 1 }, spacing);
+    CHECK(all(box).size() == 17);
+    const std::pair<float, float> boxX = minMax(box[Formation::Front], true);
+    const std::pair<float, float> boxY = minMax(box[Formation::Front], false);
+    bool insideBox = true;
+    for (const size_t rank : { size_t(Formation::Middle), size_t(Formation::Back) }) {
+        for (const MapPos &spot : box[rank]) {
+            insideBox = insideBox && spot.x > boxX.first && spot.x < boxX.second && spot.y > boxY.first && spot.y < boxY.second;
+        }
+    }
+    std::cout << "  box of 12+4+1: " << (insideBox ? "archers and siege inside the melee" : "not inside") << std::endl;
+    CHECK(insideBox);
+    CHECK(closestPair(all(box)) >= spacing - 0.01f);
+
+    const Formation::RankSlots flank = Formation::layout(FormationType::Flank, { 6, 6, 0 }, spacing);
+    std::vector<float> across;
+    for (const MapPos &spot : all(flank)) {
+        across.push_back(spot.y);
+    }
+    std::sort(across.begin(), across.end());
+    float gap = 0.f;
+    for (size_t i = 1; i < across.size(); i++) {
+        gap = std::max(gap, across[i] - across[i - 1]);
+    }
+    std::cout << "  flank of 6+6: a gap of " << gap / Tile << " tiles between the halves" << std::endl;
+    CHECK(all(flank).size() == 12);
+    CHECK(gap >= 4.f * Tile);
+    CHECK(closestPair(all(flank)) >= spacing - 0.01f);
+
+    // Everybody gets a slot, also lots of them and only one kind
+    for (const FormationType type : { FormationType::Line, FormationType::Box, FormationType::Staggered, FormationType::Flank }) {
+        const Formation::RankSlots big = Formation::layout(type, { 0, 37, 0 }, spacing);
+        CHECK(big[Formation::Middle].size() == 37);
+        CHECK(closestPair(all(big)) >= spacing - 0.01f);
+    }
+
+    // Turned: the front faces the way they go
+    const MapPos ahead = Formation::rotated(MapPos(10.f, 0.f), float(M_PI_2));
+    CHECK(std::abs(ahead.x) < 0.01f && std::abs(ahead.y - 10.f) < 0.01f);
+}
+
+struct ArmyMarch {
+    std::vector<MapPos> track; // every soldier, every second
+    std::map<size_t, Time> arrivedAt;
+    float widestApart = 0.f; // furthest any of them got from the middle of the group, on the way
+    MapPos meleeEnd, rangedEnd;
+    bool allArrived = false;
+    bool hadFormation = false;
+};
+
+/// 5 knights, 5 militia and 4 archers mixed up on the left, sent 30 tiles
+/// to the right
+ArmyMarch marchArmy(const int workers, const bool trees)
+{
+    pathfinding::PathfindingService::Inst().setWorkerCount(workers);
+    ArmyMarch result;
+
+    World world = makeWorld(60, [trees](World &world, GameState &state) {
+        if (!trees) {
+            return;
+        }
+        // A wall of trees with a gap, across the way
+        for (int y = 0; y < 60; y++) {
+            if (y >= 27 && y < 33) {
+                continue;
+            }
+            placeTree(world, state, 25, y);
+            placeTree(world, state, 26, y);
+        }
+    });
+    REQUIRE(world.state, return result);
+    GameState &state = *world.state;
+
+    std::vector<Unit::Ptr> soldiers;
+    std::vector<Unit::Ptr> melee, ranged;
+    const int kinds[] = { Knight, Militia, Archer, Militia, Knight, Archer, Militia, Knight, Militia, Archer, Knight, Militia, Archer, Knight };
+    for (int i = 0; i < 14; i++) {
+        const Unit::Ptr unit = spawn(state, world.players[1], kinds[i], 6.5f + (i % 4) * 1.3f, 24.5f + (i / 4) * 1.7f);
+        REQUIRE(unit, return result);
+        soldiers.push_back(unit);
+        (kinds[i] == Archer ? ranged : melee).push_back(unit);
+    }
+
+    const MapPos target(40.5f * Tile, 30.5f * Tile);
+    state.unitManager()->moveUnitsTo(soldiers, target);
+    result.hadFormation = state.unitManager()->formations().size() == 1;
+
+    for (Time time = 1000; time < 1000 + 150000; time += 50) {
+        state.update(time);
+
+        MapPos middle;
+        for (const Unit::Ptr &unit : soldiers) {
+            middle.x += unit->position().x / soldiers.size();
+            middle.y += unit->position().y / soldiers.size();
+        }
+        for (const Unit::Ptr &unit : soldiers) {
+            const float distance = util::hypot(unit->position().x - middle.x, unit->position().y - middle.y);
+            result.widestApart = std::max(result.widestApart, distance);
+            if (!result.arrivedAt.count(unit->id) && !unit->actions.currentAction() && unit->position().distance(target) < 6 * Tile) {
+                result.arrivedAt[unit->id] = time - 1000;
+            }
+            if (time % 1000 == 0) {
+                result.track.push_back(unit->position());
+            }
+        }
+        if (result.arrivedAt.size() == soldiers.size()) {
+            result.allArrived = true;
+            break;
+        }
+    }
+    for (const Unit::Ptr &unit : melee) {
+        result.meleeEnd.x += unit->position().x / melee.size();
+        result.meleeEnd.y += unit->position().y / melee.size();
+    }
+    for (const Unit::Ptr &unit : ranged) {
+        result.rangedEnd.x += unit->position().x / ranged.size();
+        result.rangedEnd.y += unit->position().y / ranged.size();
+    }
+    for (const Unit::Ptr &unit : soldiers) {
+        if (!result.arrivedAt.count(unit->id)) {
+            std::cerr << "  " << unit->debugName << " stopped at " << unit->position() << ", target " << target;
+            if (const std::shared_ptr<ActionMove> move = std::dynamic_pointer_cast<ActionMove>(unit->actions.currentAction())) {
+                std::cerr << ", walking to " << move->destination() << " path " << move->path().size() << " limit " << move->speedLimit();
+                for (const Unit::Ptr &other : soldiers) {
+                    if (other != unit && other->position().distance(move->destination()) < Tile) {
+                        std::cerr << " | " << other->debugName << " at " << other->position() << (other->actions.currentAction() ? " walking" : " idle");
+                    }
+                }
+            } else if (unit->actions.currentAction()) {
+                std::cerr << ", doing action " << int(unit->actions.currentAction()->type);
+            }
+            std::cerr << std::endl;
+        }
+    }
+    return result;
+}
+
+/// Soldiers moved together: in their formation, at the pace of the slowest
+void testFormations()
+{
+    World world = makeWorld(20, [](World &, GameState &) {});
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    const Unit::Ptr militia = spawn(state, world.players[1], Militia, 3.5f, 3.5f);
+    const Unit::Ptr archer = spawn(state, world.players[1], Archer, 5.5f, 3.5f);
+    const Unit::Ptr mangonel = spawn(state, world.players[1], Mangonel, 8.5f, 3.5f);
+    const Unit::Ptr villager = spawn(state, world.players[1], Villager, 3.5f, 8.5f);
+    REQUIRE(militia && archer && mangonel && villager, return);
+    CHECK(Formation::canJoin(*militia));
+    CHECK(Formation::canJoin(*archer));
+    CHECK(Formation::canJoin(*mangonel));
+    CHECK(!Formation::canJoin(*villager));
+    CHECK(Formation::rankOf(*militia->data()) == Formation::Front);
+    CHECK(Formation::rankOf(*archer->data()) == Formation::Middle);
+    CHECK(Formation::rankOf(*mangonel->data()) == Formation::Back);
+
+    const int defaultWorkers = pathfinding::PathfindingService::Inst().workerCount();
+    const ArmyMarch open = marchArmy(defaultWorkers, false);
+    const ArmyMarch openMainThread = marchArmy(0, false);
+    const ArmyMarch forest = marchArmy(defaultWorkers, true);
+    pathfinding::PathfindingService::Inst().setWorkerCount(defaultWorkers);
+
+    const auto spread = [](const ArmyMarch &march) {
+        Time first = std::numeric_limits<Time>::max(), last = 0;
+        for (const std::pair<const size_t, Time> &arrived : march.arrivedAt) {
+            first = std::min(first, arrived.second);
+            last = std::max(last, arrived.second);
+        }
+        return march.arrivedAt.empty() ? Time(0) : last - first;
+    };
+
+    std::cout << "  14 knights, militia and archers, 30 tiles in the open: " << (open.allArrived ? "all there" : "not all there")
+              << ", the first and the last " << spread(open) / 1000.f << " s apart, never more than " << open.widestApart / Tile << " tiles from the middle" << std::endl;
+    CHECK(open.hadFormation);
+    CHECK(open.allArrived);
+    // Alone the knights would be there more than 10 s before the militia
+    CHECK(spread(open) < 4000);
+    CHECK(open.widestApart < 7.f * Tile);
+    // Going right (+x): the melee in front of the archers
+    std::cout << "  at the end the melee is " << (open.meleeEnd.x - open.rangedEnd.x) / Tile << " tiles in front of the archers" << std::endl;
+    CHECK(open.meleeEnd.x > open.rangedEnd.x);
+
+    CHECK(open.track.size() == openMainThread.track.size());
+    int different = 0;
+    for (size_t i = 0; i < std::min(open.track.size(), openMainThread.track.size()); i++) {
+        if (open.track[i].x != openMainThread.track[i].x || open.track[i].y != openMainThread.track[i].y) {
+            different++;
+        }
+    }
+    if (different) { std::cerr << different << " of " << open.track.size() << " positions differ with threads" << std::endl; }
+    CHECK(different == 0);
+
+    std::cout << "  the same through a gap in a wall of trees: " << (forest.allArrived ? "all there" : "not all there")
+              << ", the first and the last " << spread(forest) / 1000.f << " s apart" << std::endl;
+    CHECK(forest.allArrived);
+
+    // Changing the formation where they stand: they form up in it, and the
+    // next move is in it too
+    {
+        World world = makeWorld(40, [](World &, GameState &) {});
+        REQUIRE(world.state, return);
+        GameState &state = *world.state;
+        std::vector<Unit::Ptr> soldiers;
+        for (int i = 0; i < 12; i++) {
+            soldiers.push_back(spawn(state, world.players[1], i < 8 ? Militia : Archer, 15.5f + (i % 4), 15.5f + (i / 4)));
+            REQUIRE(soldiers.back(), return);
+        }
+        state.unitManager()->setFormation(soldiers, FormationType::Box);
+        bool allBox = true;
+        for (const Unit::Ptr &unit : soldiers) {
+            allBox = allBox && unit->formation == FormationType::Box;
+        }
+        CHECK(allBox);
+        CHECK(state.unitManager()->formations().size() == 1);
+        Time time = 1000;
+        for (; time < 30000 && !state.unitManager()->formations().empty(); time += 50) {
+            state.update(time);
+        }
+        std::cout << "  12 soldiers changed to a box where they stand: " << (state.unitManager()->formations().empty() ? "formed up after " + std::to_string((time - 1000) / 1000.f) + " s" : "still forming up") << std::endl;
+        CHECK(state.unitManager()->formations().empty());
+
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (int i = 0; i < 8; i++) {
+            minX = std::min(minX, soldiers[i]->position().x);
+            maxX = std::max(maxX, soldiers[i]->position().x);
+            minY = std::min(minY, soldiers[i]->position().y);
+            maxY = std::max(maxY, soldiers[i]->position().y);
+        }
+        bool archersInside = true;
+        for (int i = 8; i < 12; i++) {
+            const MapPos pos = soldiers[i]->position();
+            archersInside = archersInside && pos.x > minX && pos.x < maxX && pos.y > minY && pos.y < maxY;
+        }
+        CHECK(archersInside);
+
+        // One of them told to go elsewhere on the way leaves, the others go on
+        state.unitManager()->moveUnitsTo(soldiers, MapPos(32.5f * Tile, 15.5f * Tile));
+        REQUIRE(state.unitManager()->formations().size() == 1, return);
+        const std::shared_ptr<Formation> formation = state.unitManager()->formations().front();
+        CHECK(formation->type() == FormationType::Box);
+        for (Time end = time + 2000; time < end; time += 50) {
+            state.update(time);
+        }
+        state.unitManager()->moveUnitTo(soldiers[0], MapPos(5.5f * Tile, 30.5f * Tile));
+        state.update(time += 50);
+        CHECK(!formation->contains(*soldiers[0]));
+        CHECK(formation->memberCount() == 11);
+        std::vector<Unit::Ptr> others(soldiers.begin() + 1, soldiers.end());
+        const Time took = walkAll(state, others, MapPos(32.5f * Tile, 15.5f * Tile), 6 * Tile, 90000);
+        std::cout << "  one of them sent elsewhere on the way: the other 11 " << (took ? "there" : "not there") << std::endl;
+        CHECK(took > 0);
+    }
 }
 
 /// Own units walk through their gate (rams too), others don't
@@ -2076,6 +2382,10 @@ int main(int argc, char *argv[])
 
     std::cout << "groups" << std::endl;
     testGroupMove();
+
+    std::cout << "formations" << std::endl;
+    testFormationLayouts();
+    testFormations();
 
     std::cout << "in the way" << std::endl;
     testBlockedByStandingUnits();

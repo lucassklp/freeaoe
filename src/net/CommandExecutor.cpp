@@ -77,6 +77,7 @@ CommandExecutor::Result CommandExecutor::execute(const int playerId, const Comma
     case CommandType::Ungarrison: return ungarrison(playerId, command);
     case CommandType::Delete: return deleteUnits(playerId, command);
     case CommandType::Resign: return resign(playerId);
+    case CommandType::Formation: return formation(playerId, command);
     }
 
     return refuse(ResultCode::InvalidCommand, "unknown command type");
@@ -448,6 +449,20 @@ CommandExecutor::Result CommandExecutor::stance(const int playerId, const Comman
     for (const Unit::Ptr &unit : units) {
         unit->stance = Unit::Stance(command.param);
     }
+    return ok();
+}
+
+CommandExecutor::Result CommandExecutor::formation(const int playerId, const CommandMsg &command)
+{
+    if (command.param > uint8_t(LastFormationType)) {
+        return refuse(ResultCode::InvalidCommand, "unknown formation");
+    }
+    std::vector<Unit::Ptr> units;
+    Result result = ownUnits(playerId, command.units, units);
+    if (result.code != ResultCode::Ok) {
+        return result;
+    }
+    m_state.unitManager()->setFormation(units, FormationType(command.param));
     return ok();
 }
 

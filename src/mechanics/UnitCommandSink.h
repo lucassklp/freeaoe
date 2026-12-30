@@ -27,6 +27,8 @@ public:
     virtual void research(const std::shared_ptr<Unit> &building, const int techId) = 0;
     virtual void stop(const Units &units) = 0;
     virtual void setStance(const Units &units, const int stance) = 0;
+    /// A FormationType: they get it, and form up in it
+    virtual void setFormation(const Units &units, const int formation) = 0;
     virtual void garrison(const Units &units, const std::shared_ptr<Unit> &target) = 0;
     virtual void ungarrison(const std::shared_ptr<Unit> &building, const std::shared_ptr<Unit> &unit) = 0;
     virtual void deleteUnits(const Units &units) = 0;

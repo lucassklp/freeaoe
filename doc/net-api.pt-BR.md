@@ -130,7 +130,7 @@ Todo datagrama, nos dois sentidos, começa com estes 24 bytes:
 | Offset | Tipo | Campo | Valor |
 |---|---|---|---|
 | 0 | u32 | `magic` | `0x454F4146`. Nos bytes: `46 41 4f 45` ("FAOE"). |
-| 4 | u8 | `version` | `1` |
+| 4 | u8 | `version` | `2` |
 | 5 | u8 | `type` | Tipo da mensagem (seção 5). |
 | 6 | u16 | `reserved` | `0` |
 | 8 | u32 | `token` | Token da sessão, recebido no WELCOME. `0` antes disso. |
@@ -310,7 +310,7 @@ como `0`. Os campos de cada comando estão na [seção 11](#11-comandos).
 |---|---|---|---|
 | 0 | u32 | `commandId` | Escolhido pelo cliente e devolvido no CMD_RESULT. Use um contador. |
 | 4 | u8 | `type` | Tipo do comando (seção 11). |
-| 5 | u8 | `param` | STANCE: a postura. BUILD: a orientação (normalmente 0). |
+| 5 | u8 | `param` | STANCE: a postura. FORMATION: a formação. BUILD: a orientação (normalmente 0). |
 | 6 | u16 | `typeId` | BUILD/TRAIN: id do tipo de unidade. RESEARCH: id da pesquisa. |
 | 8 | u16 | `count` | TRAIN: quantas unidades (de 1 a 20). |
 | 10 | u32 | `target` | ACT_ON/GARRISON: unidade alvo. TRAIN/RESEARCH/UNGARRISON: o prédio. |
@@ -524,7 +524,7 @@ três `2`, que expandem para `0 0 0 0 0 2 2 2`.
 
 ### 10.4 Unidade
 
-Os 49 primeiros bytes vêm sempre. Os 13 seguintes só vêm nas unidades
+Os 49 primeiros bytes vêm sempre. Os 14 seguintes só vêm nas unidades
 **próprias**, isto é, quando o bit 0 de `flags` está ligado.
 
 | Offset | Tipo | Campo | Descrição |
@@ -548,19 +548,20 @@ Os 49 primeiros bytes vêm sempre. Os 13 seguintes só vêm nas unidades
 | 45 | u32 | `garrisonedIn` | Id do prédio onde está guarnecida, ou `0`. |
 | | | | **Só para unidades próprias (`flags & 1`):** |
 | 49 | u8 | `stance` | Tabela 12.5. |
-| 50 | u8 | `queueLength` | Itens na fila de produção (prédios). |
-| 51 | u16 | `producing` | Tipo de unidade ou pesquisa em produção; `0xFFFF` = nada. |
-| 53 | u8 | `producingResearch` | `1` se `producing` é uma pesquisa. |
-| 54 | f32 | `productionProgress` | De 0 a 1. |
-| 58 | u32 | `targetId` | Alvo atual, ou `0`. |
+| 50 | u8 | `formation` | Tabela 12.11. `0` (Linha) até um FORMATION mudar; só as unidades militares usam. |
+| 51 | u8 | `queueLength` | Itens na fila de produção (prédios). |
+| 52 | u16 | `producing` | Tipo de unidade ou pesquisa em produção; `0xFFFF` = nada. |
+| 54 | u8 | `producingResearch` | `1` se `producing` é uma pesquisa. |
+| 55 | f32 | `productionProgress` | De 0 a 1. |
+| 59 | u32 | `targetId` | Alvo atual, ou `0`. |
 
-Cada unidade ocupa 49 bytes, ou 62 se for própria.
+Cada unidade ocupa 49 bytes, ou 63 se for própria.
 
 ### 10.5 Quais unidades vêm
 
 | Unidade | Quando vem | Campos |
 |---|---|---|
-| Própria | Sempre. | Todos (62 bytes). |
+| Própria | Sempre. | Todos (63 bytes). |
 | Aliada | Sempre. | Os 49 bytes visuais. |
 | Inimiga ou de Gaia | Só se está num tile visível para o time. | Os 49 bytes visuais. |
 
@@ -588,6 +589,7 @@ aparecem na coluna vão como `0`.
 | 9 | UNGARRISON | `target` = prédio, `units` (vazio = todas) | Tira unidades do prédio. |
 | 10 | DELETE | `units` | Mata as próprias unidades. |
 | 11 | RESIGN | (nenhum) | Desiste da partida. |
+| 12 | FORMATION | `units`, `param` = formação | Dá a formação a elas (tabela 12.11). Duas ou mais unidades militares se refazem nela: onde estão, ou, se estão marchando juntas, a caminho do mesmo ponto. |
 
 **ACT_ON escolhe a tarefa pelo alvo:**
 
@@ -642,7 +644,7 @@ aparecem na coluna vão como `0`.
 | 6 | `invalid_type` | Tipo que essas unidades não constroem ou esse prédio não treina; não é prédio; pesquisa desconhecida. |
 | 7 | `no_task` | As unidades não têm o que fazer com esse alvo. |
 | 8 | `not_running` | A partida não começou ou o jogador já foi derrotado. |
-| 9 | `invalid_command` | Sem unidades, tipo de comando desconhecido, mais de 200 unidades, unidade guarnecida, postura inválida. |
+| 9 | `invalid_command` | Sem unidades, tipo de comando desconhecido, mais de 200 unidades, unidade guarnecida, postura ou formação inválida. |
 | 10 | `not_available` | Prédio não terminado; pesquisa indisponível. |
 | 11 | `cant_convert` | O alvo é um prédio ou um monk, ou o monk está descansando. |
 
@@ -675,7 +677,7 @@ aparecem na coluna vão como `0`.
 
 | Bit | Máscara | Significado |
 |---|---|---|
-| 0 | `0x01` | Própria. Os 13 bytes extras vêm. |
+| 0 | `0x01` | Própria. Os 14 bytes extras vêm. |
 | 1 | `0x02` | De um aliado. |
 | 2 | `0x04` | De um inimigo. |
 | 3 | `0x08` | De Gaia. |
@@ -741,6 +743,21 @@ compare com todos estes ids:
 
 Os demais ids estão no `.dat` do jogo, e o Advanced Genie Editor mostra
 todos.
+
+### 12.11 Formação (`param` do FORMATION e `formation` no snapshot)
+
+| Valor | Formação |
+|---|---|
+| 0 | Linha (o padrão). Corpo a corpo na frente, à distância atrás, monges e armas de cerco no fundo. |
+| 1 | Caixa: corpo a corpo por fora, à distância por dentro deles, apoio no meio. |
+| 2 | Espaçada: a Linha com as unidades afastadas (contra dano em área). |
+| 3 | Flanco: a Linha dividida em dois grupos lado a lado. |
+
+Toda unidade militar começa em Linha. Quando duas ou mais unidades militares
+recebem um MOVE, elas se formam onde estão, na formação da unidade de menor
+id, e depois marcham na velocidade da mais lenta. Uma unidade que recebe
+outra ordem, ou ataca, sai da formação. Aldeões, navios e uma unidade
+sozinha andam como antes.
 
 ---
 
@@ -824,7 +841,7 @@ def send(msg_type, payload=b"", reliable=False):
     seq = 0
     if reliable:
         seq, next_seq = next_seq, next_seq + 1
-    datagram = HEADER.pack(0x454F4146, 1, msg_type, 0, token, seq, received, 0) + payload
+    datagram = HEADER.pack(0x454F4146, 2, msg_type, 0, token, seq, received, 0) + payload
     if reliable:
         pending[seq] = [datagram, time.monotonic()]
     sock.sendto(datagram, SERVER)
@@ -848,7 +865,7 @@ def receive():
     if not data or len(data) < 24:
         return None
     magic, version, msg_type, _, _, seq, ack, _ = HEADER.unpack_from(data)
-    if magic != 0x454F4146 or version != 1:
+    if magic != 0x454F4146 or version != 2:
         return None
     for s in [s for s in pending if s <= ack]:         # confirmados pelo servidor
         del pending[s]
@@ -873,7 +890,7 @@ def parse_units(snapshot):
     for _ in range(n):
         uid, type_id, owner, flags, x, y = struct.unpack_from("<IHBBff", snapshot, o)
         units.append((uid, type_id, flags, x, y))
-        o += 62 if flags & 1 else 49
+        o += 63 if flags & 1 else 49
     return units
 
 # 1. HELLO até chegar o WELCOME
