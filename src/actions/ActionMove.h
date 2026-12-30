@@ -104,6 +104,12 @@ private:
     static bool blocksWalking(const Unit &other) noexcept;
     bool isPassable(const float x, const float y) noexcept;
     bool isPassableUncached(const float x, const float y, const bool seeUnits) noexcept;
+    /// A unit close by, with nothing solid in between: walked straight
+    /// at, where it is now, instead of along a path to where it was
+    bool canChaseDirectly(const Unit &unit, const Unit &target) const noexcept;
+    bool m_chasing = false;
+    /// Who we are going to: not in our way
+    size_t m_targetId = SIZE_MAX;
 
 
     MapPtr m_map;

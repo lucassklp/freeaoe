@@ -34,4 +34,9 @@ private:
     MapPos m_homePosition;
     bool m_returnsHome = false;
     float m_frameDelay = 0.f;
+
+    /// How long a swing takes: the unit stays where it is meanwhile, even
+    /// if the target walks away
+    float m_swingTime = 0.f;
+    bool m_swung = false;
 };

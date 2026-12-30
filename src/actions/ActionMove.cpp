@@ -61,6 +61,9 @@ std::vector<MapPos> ActionMove::testedPoints;
 // by the time we get further they have moved
 static const float SEARCH_UNIT_RANGE = 3 * Constants::TILE_SIZE_F;
 
+/// How close a unit we go to has to be to walk straight at it
+static const float CHASE_RANGE = 6 * Constants::TILE_SIZE_F;
+
 // How far (in tiles) a search for a way around something in the way goes
 static const int LOCAL_SEARCH_TILES = 3;
 
@@ -307,6 +310,7 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     MapPos unitPosition = unit->position();
 
     Unit::Ptr targetUnit = m_targetUnit.lock();
+    m_targetId = targetUnit ? targetUnit->id : SIZE_MAX;
 
     // First update
     if (!m_prevTime) {
@@ -319,6 +323,9 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         }
 
         m_prevTime = time;
+        if (targetUnit && !m_fieldTicket && canChaseDirectly(*unit, *targetUnit)) {
+            return UpdateResult::NotUpdated; // no path needed, off we go next update
+        }
         if (m_fieldTicket) {
             // The group's field was asked for with the order, it comes in
             // when a path of our own would
@@ -368,7 +375,27 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
         targetRect.x -= targetRect.width/2;
         targetRect.y -= targetRect.height/2;
 
-        if ((targetUnit->position()/50).rounded() != (m_lastTargetUnitPosition/50).rounded()) {
+        if (canChaseDirectly(*unit, *targetUnit)) {
+            m_lastTargetUnitPosition = targetUnit->position();
+            m_destination = m_lastTargetUnitPosition;
+            if (!m_chasing || m_path.empty()) {
+                pathfinding::PathfindingService::Inst().cancel(m_pendingPath);
+                m_pendingPath.reset();
+                m_path.assign(1, m_destination);
+                m_chasing = true;
+            } else {
+                // Walked from the back: a way around somebody stays in front
+                m_path.front() = m_destination;
+            }
+            m_targetReached = false;
+        } else if (m_chasing) {
+            // Something in between now, or it got away: a path again
+            m_chasing = false;
+            m_lastTargetUnitPosition = targetUnit->position();
+            m_destination = m_lastTargetUnitPosition;
+            requestPath(true);
+            return UpdateResult::NotUpdated;
+        } else if ((targetUnit->position()/50).rounded() != (m_lastTargetUnitPosition/50).rounded()) {
             m_lastTargetUnitPosition = targetUnit->position();
             m_destination = m_lastTargetUnitPosition;
 
@@ -432,6 +459,10 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
 
     float elapsed = time - m_prevTime;
     float movement = elapsed * m_speed * Constants::SPEED_TO_MAP_UNITS_PER_MS;
+    if (m_chasing && targetUnit) {
+        // Straight at it: stop where it is in reach, not on top of it
+        movement = std::min(movement, std::max(reachGap(*unit, *targetUnit) - maxDistance, 0.f) + 1.f);
+    }
 
 
     float distanceLeft = util::hypot(m_path.back().x - unitPosition.x, m_path.back().y - unitPosition.y);
@@ -631,6 +662,11 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     m_blockedSince = 0;
 
     m_prevTime = time;
+
+    // Caught up with it: done now, by the next update it has walked on
+    if (m_chasing && targetUnit && reachGap(*unit, *targetUnit) <= maxDistance + reachSlack(*targetUnit)) {
+        return UpdateResult::Completed;
+    }
 
     return UpdateResult::Updated;
 }
@@ -976,6 +1012,26 @@ float ActionMove::reachGap(const Unit &unit, const Unit &target) noexcept
     return std::max(std::max(gapX, gapY), 0.f);
 }
 
+bool ActionMove::canChaseDirectly(const Unit &unit, const Unit &target) const noexcept
+{
+    if (m_pathFromField || unit.position().distance(target.position()) > CHASE_RANGE) {
+        return false;
+    }
+    // Buildings and walls are in the grid: those we go around
+    pathfinding::Footprint footprint;
+    if (pathfinding::PassabilityGrid::footprintOf(target, footprint)) {
+        return false;
+    }
+    // The other units are dealt with on the way
+    pathfinding::SearchRules rules;
+    rules.map = m_map->pathfindingSnapshot();
+    rules.terrainMultipliers = m_terrainMoveMultipliers;
+    rules.halfWidth = m_halfWidth;
+    rules.halfHeight = m_halfHeight;
+    rules.playerId = m_playerId;
+    return rules.lineClear(unit.position(), target.position());
+}
+
 float ActionMove::reachSlack(const Unit &target) noexcept
 {
     pathfinding::Footprint footprint;
@@ -1142,7 +1198,7 @@ bool ActionMove::isPassableUncached(const float x, const float y, const bool see
                     continue;
                 }
 
-                if (IS_UNLIKELY(otherUnit->id == unit->id)) {
+                if (IS_UNLIKELY(otherUnit->id == unit->id || otherUnit->id == m_targetId)) {
                     continue;
                 }
 

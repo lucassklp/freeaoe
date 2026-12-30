@@ -25,6 +25,7 @@
 #include "resource/LanguageManager.h"
 
 #include <genie/util/Logger.h>
+#include <genie/dat/Graphic.h>
 #include <genie/dat/TerrainRestriction.h>
 #include <genie/dat/Unit.h>
 
@@ -70,6 +71,7 @@ enum UnitIds {
     GateAlongY = 487, // what villagers build
     Mangonel = 280,
     FortifiedWall = 194, // the research
+    Knight = 38,
 };
 
 constexpr float Tile = Constants::TILE_SIZE_F;
@@ -1817,6 +1819,67 @@ void testAttackGround()
     CHECK(after >= mangonel->data()->Combat.MinRange * Tile);
 }
 
+/// A knight attacking a soldier that walks away: it catches up, stops to
+/// hit, stays put while it hits, and goes after it again
+void testChaseWalkingTarget()
+{
+    World world = makeWorld(60, [](World &world, GameState &state) {
+        world.players.push_back(std::make_shared<Player>(2, 1, state.map()));
+        state.setPlayers(world.players, world.players[1]);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    const Unit::Ptr runner = spawn(state, world.players[2], Militia, 15.5f, 30.5f);
+    const Unit::Ptr knight = spawn(state, world.players[1], Knight, 8.5f, 30.5f);
+    REQUIRE(runner && knight, return);
+    REQUIRE(knight->data()->Speed > runner->data()->Speed, return);
+
+    const MapPos away(55.5f * Tile, 30.5f * Tile);
+    const std::shared_ptr<ActionMove> walkAway = ActionMove::moveUnitTo(runner, away);
+    REQUIRE(walkAway, return);
+    runner->actions.setCurrentAction(walkAway);
+    const Task task = knight->actions.findTaskWithTarget(runner);
+    REQUIRE(task.data, return);
+    IAction::assignTask(task, knight, IAction::AssignType::Replace);
+
+    // How long a swing is, the same way the attack sees it
+    const genie::Graphic &attackGraphic = DataManager::Inst().getGraphic(knight->data()->Combat.AttackGraphic);
+    const Time swing = Time(std::min(attackGraphic.FrameCount * attackGraphic.FrameDuration, knight->data()->Combat.ReloadTime) / 0.0015f);
+
+    int hits = 0;
+    int hitsOnTheRun = 0;
+    Time firstHit = 0;
+    Time lastHit = 0;
+    MapPos atHit;
+    float movedWhileSwinging = 0.f;
+    bool chasedAgain = false;
+    Time time = 1000;
+    for (; time < 61000 && runner->isAlive() && runner->healthLeft() > 0.f; time += 50) {
+        state.update(time);
+        if (knight->lastAttackTime != lastHit) {
+            lastHit = knight->lastAttackTime;
+            hits++;
+            if (!firstHit) {
+                firstHit = time;
+            }
+            if (runner->actions.currentAction() == walkAway) {
+                hitsOnTheRun++;
+            }
+            atHit = knight->position();
+        } else if (hits > 0 && time - lastHit < swing) {
+            movedWhileSwinging = std::max(movedWhileSwinging, knight->position().distance(atHit));
+        } else if (hits > 0 && knight->position().distance(atHit) > Tile / 4) {
+            chasedAgain = true;
+        }
+    }
+    std::cout << "  knight chasing a walking militia: first hit after " << (firstHit - 1000) / 1000.f << " s, " << hits << " hits (" << hitsOnTheRun << " while it was walking away), killed after " << (time - 1000) / 1000.f << " s, moved " << movedWhileSwinging / Tile << " tiles while swinging" << std::endl;
+    CHECK(runner->healthLeft() <= 0.f || !runner->isAlive());
+    CHECK(hitsOnTheRun >= 2);
+    CHECK(firstHit > 0 && firstHit < 21000);
+    CHECK(movedWhileSwinging < 0.01f);
+    CHECK(chasedAgain);
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1872,6 +1935,7 @@ int main(int argc, char *argv[])
     testAttackGround();
     testRangeOnTheDiagonal();
     testRangedWayAround();
+    testChaseWalkingTarget();
     testGateListFollowsChanges();
     testGateAcrossAges(GateAlongX);
     testGateAcrossAges(GateAlongY);
