@@ -214,6 +214,9 @@ public:
     const TaskSet &availableActions() const { return m_currentActions; }
 
     void onCursorPositionChanged(const ScreenPos &pos, const CameraPtr &camera);
+    /// What is under the cursor, best first: on its pixels before close to
+    /// them, and then the one drawn in front (or the closest)
+    UnitVector unitsUnderCursor(const ScreenPos &pos, const CameraPtr &camera) const;
     const TaskSet &currentActionUnderCursor() const { return m_tasksUnderCursor; }
     void moveUnitTo(const Unit::Ptr &unit, const MapPos &targetPos);
 

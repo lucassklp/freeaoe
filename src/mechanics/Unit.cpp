@@ -217,9 +217,9 @@ ScreenRect Unit::screenRect() const noexcept
         }
         annexRect = annexRect + annex.offset.toScreen();
         if (ret.isEmpty()) {
-            ret = annex.unit->screenRect();
+            ret = annexRect;
         } else {
-            ret += annex.unit->screenRect();
+            ret += annexRect;
         }
     }
 
@@ -238,6 +238,30 @@ bool Unit::containsCursorPos(const ScreenPos &pos) const noexcept
         }
     }
     return false;
+}
+
+Unit::CursorHit Unit::cursorHit(const ScreenPos &pos) const noexcept
+{
+    if (!isAlive()) {
+        return CursorHit::None;
+    }
+    if (containsCursorPos(pos)) {
+        return CursorHit::OnPixels;
+    }
+    if (m_data->Speed <= 0.f) {
+        return CursorHit::None; // buildings, trees, mines: big enough
+    }
+    // Where the current frame is drawn, and a little around it
+    const float margin = 3.f;
+    ScreenRect rect = m_renderer->rect();
+    if (rect.isEmpty()) {
+        return CursorHit::None;
+    }
+    rect.x -= margin;
+    rect.y -= margin;
+    rect.width += 2.f * margin;
+    rect.height += 2.f * margin;
+    return rect.contains(pos) ? CursorHit::Near : CursorHit::None;
 }
 
 void Unit::setCreationProgress(float progress) noexcept

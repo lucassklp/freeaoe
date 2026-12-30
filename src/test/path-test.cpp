@@ -18,9 +18,11 @@
 #include "mechanics/pathfinding/HierarchicalGraph.h"
 #include "mechanics/pathfinding/PassabilityGrid.h"
 #include "mechanics/pathfinding/PathfindingService.h"
+#include "render/Camera.h"
 #include "render/GraphicRender.h"
 #include "render/UnitsRenderer.h"
 #include "resource/AssetManager.h"
+#include "resource/Sprite.h"
 #include "resource/DataManager.h"
 #include "resource/LanguageManager.h"
 
@@ -1880,6 +1882,91 @@ void testChaseWalkingTarget()
     CHECK(chasedAgain);
 }
 
+/// Clicking a unit: on its pixels, and next to them (between the legs, past
+/// the tip of the spear), and the cursor shows what a right click would do
+void testClickingUnits()
+{
+    World world = makeWorld(30, [](World &world, GameState &state) {
+        world.players.push_back(std::make_shared<Player>(2, 1, state.map()));
+        state.setPlayers(world.players, world.players[1]);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    UnitManager &units = *state.unitManager();
+    const Unit::Ptr enemy = spawn(state, world.players[2], Militia, 15.5f, 15.5f);
+    const Unit::Ptr archer = spawn(state, world.players[1], Archer, 10.5f, 15.5f);
+    const Unit::Ptr tree = spawn(state, world.players[0], ForestTree, 16.5f, 15.5f);
+    REQUIRE(enemy && archer && tree, return);
+    for (const Unit::Ptr &unit : units.units()) {
+        unit->isVisible = true;
+    }
+
+    CameraPtr camera = std::make_shared<Camera>();
+    camera->setViewportSize(Size(800, 600));
+    camera->setTargetPosition(enemy->position());
+    units.setSelectedUnits({archer});
+
+    const ScreenPos at = camera->absoluteScreenPos(enemy->position());
+    const ScreenRect drawn = enemy->renderer().rect();
+    REQUIRE(!drawn.isEmpty(), return);
+    const Size frameSize = enemy->renderer().sprite()->size(enemy->renderer().currentFrame(), enemy->renderer().angle());
+    std::cout << "  militia drawn in " << drawn.width << "x" << drawn.height << " px, frame " << frameSize.width << "x" << frameSize.height << std::endl;
+    CHECK(drawn.height >= frameSize.height);
+
+    // A spot in its frame that is not on it, as low as it can be (between the feet)
+    ScreenPos offPixels(-1000, -1000);
+    ScreenPos onPixels(-1000, -1000);
+    for (float y = drawn.y + drawn.height - 1; y >= drawn.y; y -= 1.f) {
+        for (float x = drawn.x; x < drawn.x + drawn.width; x += 1.f) {
+            const ScreenPos relative(x, y);
+            if (enemy->containsCursorPos(relative)) {
+                if (onPixels.x < -999) {
+                    onPixels = relative;
+                }
+            } else if (offPixels.x < -999) {
+                offPixels = relative;
+            }
+        }
+    }
+    REQUIRE(onPixels.x > -999 && offPixels.x > -999, return);
+
+    const auto firstUnder = [&](const ScreenPos &relative) {
+        const UnitVector under = units.unitsUnderCursor(at + relative, camera);
+        return under.empty() ? Unit::Ptr() : under.front();
+    };
+    const auto attacksAt = [&](const ScreenPos &relative) {
+        units.onCursorPositionChanged(at + relative, camera);
+        const TaskSet &tasks = units.currentActionUnderCursor();
+        return !tasks.isEmpty() && tasks.first().data->ActionType == genie::ActionType::Combat && tasks.first().target.lock() == enemy;
+    };
+    std::cout << "  clicking a militia: on it " << (firstUnder(onPixels) == enemy ? "hits" : "misses") << ", next to it " << (firstUnder(offPixels) == enemy ? "hits" : "misses") << ", 3 px out " << (firstUnder(ScreenPos(drawn.x - 2, drawn.y + drawn.height / 2)) == enemy ? "hits" : "misses") << ", 10 px out " << (firstUnder(ScreenPos(drawn.x - 10, drawn.y + drawn.height / 2)) == enemy ? "hits" : "misses") << std::endl;
+    CHECK(firstUnder(onPixels) == enemy);
+    CHECK(firstUnder(offPixels) == enemy);
+    CHECK(firstUnder(ScreenPos(drawn.x - 2, drawn.y + drawn.height / 2)) == enemy);
+    CHECK(firstUnder(ScreenPos(drawn.x - 10, drawn.y + drawn.height / 2)) != enemy);
+    CHECK(attacksAt(onPixels));
+    CHECK(attacksAt(offPixels));
+
+    // In front of a tree, on the tree's pixels but next to the soldier's: the soldier
+    const ScreenPos treeAt = camera->absoluteScreenPos(tree->position());
+    enemy->setPosition(MapPos(tree->position().x + 0.5f * Tile, tree->position().y - 0.5f * Tile));
+    const ScreenPos inFront = camera->absoluteScreenPos(enemy->position()) - at;
+    ScreenPos onTreeOnly(-1000, -1000);
+    for (float y = drawn.y; y < drawn.y + drawn.height && onTreeOnly.x < -999; y += 1.f) {
+        for (float x = drawn.x; x < drawn.x + drawn.width; x += 1.f) {
+            const ScreenPos relative(x, y);
+            if (!enemy->containsCursorPos(relative) && tree->containsCursorPos(inFront + relative + at - treeAt)) {
+                onTreeOnly = relative;
+                break;
+            }
+        }
+    }
+    REQUIRE(onTreeOnly.x > -999, return);
+    std::cout << "  militia in front of a tree (" << (inFront.y + at.y - treeAt.y) << " px lower on screen), on the tree next to the militia: " << (firstUnder(inFront + onTreeOnly) == enemy ? "the militia" : "not the militia") << " under the cursor" << std::endl;
+    CHECK(inFront.y + at.y > treeAt.y);
+    CHECK(attacksAt(inFront + onTreeOnly));
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -1936,6 +2023,7 @@ int main(int argc, char *argv[])
     testRangeOnTheDiagonal();
     testRangedWayAround();
     testChaseWalkingTarget();
+    testClickingUnits();
     testGateListFollowsChanges();
     testGateAcrossAges(GateAlongX);
     testGateAcrossAges(GateAlongY);
