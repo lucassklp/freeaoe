@@ -309,6 +309,7 @@ void SnapshotBuilder::fillUnit(const Unit::Ptr &unit, const bool own, SnapshotUn
     }
 
     out.stance = uint8_t(std::max(int(unit->stance), 0));
+    out.formation = uint8_t(unit->formation);
     if (action) {
         if (const Unit::Ptr target = action->task().target.lock()) {
             out.targetId = uint32_t(target->id);

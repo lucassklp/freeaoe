@@ -95,6 +95,7 @@ The main classes
 | `Missile` | Something flying: an arrow, a mangonel stone. It follows an arc and damages what it hits. |
 | `UnitManager` | Owns every unit, missile and decaying entity, and updates them. It also turns the human player's clicks into orders: selection, right-click, placing buildings, training and research. |
 | `UnitFactory` | Creates a `Unit` (or `Building`, `Farm`) for a unit id, with its annexes and starting actions. |
+| `Formation` | One group order of soldiers moving together: where each one stands (Line, Box, Staggered or Flank, melee in front, ranged behind, monks and siege at the back), forming up where they are, and marching at the speed of the slowest of them. The `UnitManager` makes one when two or more soldiers are moved together, and updates it before the units. |
 | `IUnitCommandSink` | When set on the `UnitManager` (in a network client), the orders go to the server instead of changing the game here. |
 | `ScenarioController` | Runs a scenario's triggers (conditions and effects). |
 
@@ -179,10 +180,11 @@ How the game's things map to the code
 | **Player, civilization, age** | `Player` and its `Civilization`. Reaching an age or researching a tech (`Player::applyResearch`) changes resources and unit data. |
 | **Fog of war** | Each player's `VisibilityMap`. In network matches, `TeamVision` combines the teammates' maps. |
 | **The units' paths** | `ActionMove` asks the `PathfindingService`, which uses the `PassabilityGrid`, `GridAStar`, `HierarchicalGraph` and `FlowField`. |
+| **Formations** (the Line, Box, Staggered and Flank buttons) | A `Formation`. Each unit remembers its own (`Unit::formation`, Line by default); the buttons in `ActionPanel` call `UnitManager::setFormation`. |
 | **Scenario triggers** | `ScenarioController`. |
 
-Three examples, step by step
-----------------------------
+Four examples, step by step
+---------------------------
 
 **Right-clicking an enemy with archers selected**
 
@@ -197,6 +199,23 @@ Three examples, step by step
    the hit points run out, `Unit::kill` frees the target's space on the map
    and starts the dying animation. Then the `UnitManager` replaces the dead
    unit with a corpse (`UnitFactory::createCorpseFor`).
+
+**Moving an army**
+
+1. A right-click on the ground with soldiers selected calls
+   `UnitManager::moveUnitsTo`. The soldiers (two or more of them) go in a
+   `Formation`, in the formation of the first of them; villagers and ships
+   spread out around the target as before.
+2. `Formation::create` puts them in ranks with `Formation::layout`, turned
+   towards the target, and sends each one to its place around the middle of
+   the group: they form up.
+3. When everyone is in place (or after a few seconds), each one gets an
+   `ActionMove` to its place at the target, no faster than the slowest of
+   them (`ActionMove::setSpeedLimit`). On the way, `Formation::update` slows
+   the ones ahead down and lets the ones behind catch up, so the group keeps
+   its shape.
+4. A unit given another order, or that starts a fight on its own, leaves the
+   formation; the others go on.
 
 **Training a villager**
 

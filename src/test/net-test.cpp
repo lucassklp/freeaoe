@@ -11,6 +11,7 @@
 #include "debug/GeneratedMapGame.h"
 #include "global/Config.h"
 #include "mechanics/Building.h"
+#include "mechanics/Formation.h"
 #include "mechanics/GameState.h"
 #include "mechanics/Map.h"
 #include "mechanics/Player.h"
@@ -102,6 +103,12 @@ static void testMessages()
     CHECK(command2.commandId == 77 && command2.type == CommandType::Build && command2.typeId == 70 && command2.param == 2);
     CHECK(command2.x == 12.5f && command2.y == -3.25f && command2.units == command.units);
 
+    CommandMsg formation;
+    formation.commandId = 78; formation.type = CommandType::Formation; formation.param = uint8_t(FormationType::Flank); formation.units = { 5, 6 };
+    const CommandMsg formation2 = roundTrip(formation);
+    CHECK(formation2.type == CommandType::Formation && formation2.param == uint8_t(FormationType::Flank) && formation2.units == formation.units);
+    CHECK(std::string(commandTypeName(CommandType::Formation)) == "FORMATION");
+
     CommandResultMsg result;
     result.commandId = 77; result.code = ResultCode::TargetNotVisible; result.createdId = 9; result.detail = "nope";
     const CommandResultMsg result2 = roundTrip(result);
@@ -119,11 +126,13 @@ static void testMessages()
     snapshot.visCols = 3; snapshot.visRows = 2; snapshot.visibility = { 0, 0, 1, 2, 2, 2 };
     SnapshotUnit own;
     own.id = 10; own.typeId = 83; own.owner = 1; own.flags = UnitFlags::Own; own.queueLength = 3; own.targetId = 44;
+    own.formation = uint8_t(FormationType::Box);
     SnapshotUnit enemy;
     enemy.id = 11; enemy.typeId = 74; enemy.owner = 2; enemy.flags = UnitFlags::Enemy; enemy.x = 1.5f;
     snapshot.units = { own, enemy };
     const SnapshotMsg snapshot2 = roundTrip(snapshot);
     CHECK(snapshot2.units.size() == 2 && snapshot2.units[0].queueLength == 3 && snapshot2.units[0].targetId == 44);
+    CHECK(snapshot2.units[0].formation == uint8_t(FormationType::Box));
     CHECK(snapshot2.units[1].x == 1.5f && snapshot2.units[1].queueLength == 0);
     CHECK(snapshot2.visibility == snapshot.visibility && snapshot2.techs == snapshot.techs);
 
@@ -489,6 +498,64 @@ static void testGame()
     state.update(17300);
     CHECK(state.winningTeam() == 1);
     CHECK_CODE(executor.execute(3, moveMilitia, 17400), ResultCode::NotRunning);
+}
+
+/// FORMATION: the server gives the units the formation and forms them up;
+/// their next MOVE is in it
+static void testFormationCommand()
+{
+    World world = makeWorld();
+    REQUIRE(world.state && world.militia3, return);
+    GameState &state = *world.state;
+    TeamVision vision(state, 2);
+    CommandExecutor executor(state, vision);
+    SnapshotBuilder builder(state, vision);
+
+    std::vector<Unit::Ptr> soldiers;
+    for (int i = 0; i < 6; i++) {
+        soldiers.push_back(spawn(state, world.players[1], Militia, 30.5f + i % 3, 30.5f + i / 3));
+        REQUIRE(soldiers.back(), return);
+    }
+
+    CommandMsg formation = command(CommandType::Formation, soldiers);
+    formation.param = 9;
+    CHECK_CODE(executor.execute(1, formation, 1000), ResultCode::InvalidCommand);
+    formation.param = uint8_t(FormationType::Box);
+    CHECK_CODE(executor.execute(3, formation, 1000), ResultCode::NotOwner);
+    CHECK_CODE(executor.execute(1, command(CommandType::Formation, { world.militia3 }), 1000), ResultCode::NotOwner);
+    CHECK_CODE(executor.execute(1, formation, 1000), ResultCode::Ok);
+
+    bool allBox = true;
+    for (const Unit::Ptr &unit : soldiers) {
+        allBox = allBox && unit->formation == FormationType::Box;
+    }
+    CHECK(allBox);
+    CHECK(state.unitManager()->formations().size() == 1);
+
+    const SnapshotMsg snapshot = builder.build(1, vision.tiles(1));
+    const SnapshotUnit *own = findIn(snapshot, soldiers[0]);
+    CHECK(own && own->formation == uint8_t(FormationType::Box));
+
+    CommandMsg move = command(CommandType::Move, soldiers);
+    move.x = 40.5f; move.y = 30.5f;
+    CHECK_CODE(executor.execute(1, move, 1100), ResultCode::Ok);
+    bool movedInBox = false;
+    for (const std::shared_ptr<Formation> &group : state.unitManager()->formations()) {
+        movedInBox = movedInBox || (!group->isDone() && group->type() == FormationType::Box && group->memberCount() == soldiers.size());
+    }
+    CHECK(movedInBox);
+
+    Time time = 1100;
+    for (; time < 60000 && !state.unitManager()->formations().empty(); time += 50) {
+        state.update(time);
+    }
+    CHECK(state.unitManager()->formations().empty());
+    bool allThere = true;
+    for (const Unit::Ptr &unit : soldiers) {
+        allThere = allThere && unit->position().distance(MapPos(40.5f * Constants::TILE_SIZE, 30.5f * Constants::TILE_SIZE)) < 4 * Constants::TILE_SIZE;
+    }
+    std::cout << "  6 militia in a box over the network: " << (allThere ? "there after " + std::to_string((time - 1100) / 1000) + " s" : "not there") << std::endl;
+    CHECK(allThere);
 }
 
 /// Each one for a bug found in review
@@ -960,6 +1027,8 @@ int main(int argc, char *argv[])
 
         std::cout << "game" << std::endl;
         testGame();
+        std::cout << "formations" << std::endl;
+        testFormationCommand();
         std::cout << "review fixes" << std::endl;
         testFixes();
         std::cout << "network" << std::endl;

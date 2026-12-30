@@ -518,6 +518,9 @@ void NetServer::handleCommand(Session &session, const std::vector<uint8_t> &payl
     case CommandType::Stance:
         args.add("units", command.units).add("stance", int(command.param));
         break;
+    case CommandType::Formation:
+        args.add("units", command.units).add("formation", int(command.param));
+        break;
     case CommandType::Ungarrison:
         args.add("building", command.target).add("units", command.units);
         break;

@@ -297,6 +297,53 @@ ActionMove::~ActionMove()
 
 IAction::UpdateResult ActionMove::update(Time time) noexcept
 {
+    const UpdateResult result = step(time);
+    if (result == UpdateResult::Completed || result == UpdateResult::Failed) {
+        m_finished = true;
+        m_failed = result == UpdateResult::Failed;
+    }
+    return result;
+}
+
+float ActionMove::distanceLeft(const MapPos &from) const noexcept
+{
+    if (m_path.empty()) {
+        return util::hypot(m_destination.x - from.x, m_destination.y - from.y);
+    }
+
+    // Walked from the back
+    float distance = util::hypot(m_path.back().x - from.x, m_path.back().y - from.y);
+    for (size_t i = m_path.size() - 1; i > 0; i--) {
+        distance += util::hypot(m_path[i - 1].x - m_path[i].x, m_path[i - 1].y - m_path[i].y);
+    }
+    return distance;
+}
+
+void ActionMove::keepBlockersFrom(const ActionMove &other) noexcept
+{
+    for (const std::pair<std::weak_ptr<Unit>, MapPos> &blocker : other.m_blockers) {
+        const Unit::Ptr unit = blocker.first.lock();
+        if (!unit || m_blockers.size() >= 128) {
+            continue;
+        }
+        const bool known = std::any_of(m_blockers.begin(), m_blockers.end(), [&unit](const std::pair<std::weak_ptr<Unit>, MapPos> &mine) {
+            return mine.first.lock() == unit;
+        });
+        if (!known) {
+            m_blockers.push_back(blocker);
+        }
+    }
+}
+
+void ActionMove::rememberBlockersAround() noexcept
+{
+    if (const Unit::Ptr unit = m_unit.lock()) {
+        rememberBlockers(*unit);
+    }
+}
+
+IAction::UpdateResult ActionMove::step(Time time) noexcept
+{
     m_updateCount++;
 
     Unit::Ptr unit = m_unit.lock();
@@ -458,7 +505,7 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     }
 
     float elapsed = time - m_prevTime;
-    float movement = elapsed * m_speed * Constants::SPEED_TO_MAP_UNITS_PER_MS;
+    float movement = elapsed * std::min(m_speed, m_speedLimit) * Constants::SPEED_TO_MAP_UNITS_PER_MS;
     if (m_chasing && targetUnit) {
         // Straight at it: stop where it is in reach, not on top of it
         movement = std::min(movement, std::max(reachGap(*unit, *targetUnit) - maxDistance, 0.f) + 1.f);
@@ -750,7 +797,7 @@ pathfinding::SearchRules ActionMove::searchRules(const Unit::Ptr &unit, const Ma
                 if (!other || other->id == unit->id || (targetUnit && other->id == targetUnit->id)) {
                     continue;
                 }
-                if (!blocksWalking(*other)) {
+                if (!blocksWalking(*other) || isWalkingTeammate(*other)) {
                     continue;
                 }
                 const Size size = other->clearanceSize();
@@ -789,7 +836,7 @@ void ActionMove::rememberBlockers(const Unit &unit) noexcept
         for (int x = std::max(tileX - range, 0); x <= std::min(tileX + range, m_mapColumns - 1); x++) {
             for (const std::weak_ptr<Entity> &entity : m_map->entitiesAt(x, y)) {
                 const Unit::Ptr other = Unit::fromEntity(entity);
-                if (!other || other->id == unit.id || (targetUnit && other->id == targetUnit->id) || !blocksWalking(*other)) {
+                if (!other || other->id == unit.id || (targetUnit && other->id == targetUnit->id) || !blocksWalking(*other) || isWalkingTeammate(*other)) {
                     continue;
                 }
                 const bool known = std::any_of(m_blockers.begin(), m_blockers.end(), [&other](const std::pair<std::weak_ptr<Unit>, MapPos> &blocker) {
@@ -801,6 +848,16 @@ void ActionMove::rememberBlockers(const Unit &unit) noexcept
             }
         }
     }
+}
+
+bool ActionMove::isWalkingTeammate(const Unit &other) const noexcept
+{
+    if (!m_group) {
+        return false;
+    }
+    const std::shared_ptr<ActionMove> move = std::dynamic_pointer_cast<ActionMove>(other.actions.currentAction());
+    // Not the ones about to stop where they are going
+    return move && move->m_group == m_group && move->distanceLeft(other.position()) > 2.f * Constants::TILE_SIZE_F;
 }
 
 bool ActionMove::blocksWalking(const Unit &other) noexcept

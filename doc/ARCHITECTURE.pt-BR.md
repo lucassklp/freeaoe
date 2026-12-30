@@ -96,6 +96,7 @@ As principais classes
 | `Missile` | Algo que voa: uma flecha, uma pedra de mangonela. Segue um arco e causa dano ao que atinge. |
 | `UnitManager` | É dono de todas as unidades, projéteis e entidades que se desfazem, e as atualiza. Também transforma os cliques do jogador humano em ordens: seleção, clique direito, posicionar prédios, treinar e pesquisar. |
 | `UnitFactory` | Cria uma `Unit` (ou `Building`, `Farm`) a partir do id de uma unidade, com seus anexos e ações iniciais. |
+| `Formation` | Uma ordem de soldados que andam juntos: onde cada um fica (Linha, Caixa, Escalonada ou Flanco, com os de corpo a corpo na frente, os de longo alcance atrás e os monges e as armas de cerco no fundo), a formação montada onde eles estão e a marcha na velocidade do mais lento. O `UnitManager` cria uma quando dois ou mais soldados são movidos juntos, e a atualiza antes das unidades. |
 | `IUnitCommandSink` | Quando definido no `UnitManager` (num cliente de rede), as ordens vão para o servidor em vez de mudar o jogo aqui. |
 | `ScenarioController` | Roda os gatilhos de um cenário (condições e efeitos). |
 
@@ -181,10 +182,11 @@ Como as coisas do jogo aparecem no código
 | **Jogador, civilização, era** | O `Player` e a sua `Civilization`. Avançar de era ou pesquisar uma tecnologia (`Player::applyResearch`) muda os recursos e os dados das unidades. |
 | **Névoa de guerra** | O `VisibilityMap` de cada jogador. Nas partidas em rede, o `TeamVision` junta os mapas dos companheiros de time. |
 | **Os caminhos das unidades** | O `ActionMove` pede ao `PathfindingService`, que usa o `PassabilityGrid`, o `GridAStar`, o `HierarchicalGraph` e o `FlowField`. |
+| **Formações** (os botões Linha, Caixa, Escalonada e Flanco) | Uma `Formation`. Cada unidade guarda a sua (`Unit::formation`, Linha por padrão); os botões do `ActionPanel` chamam `UnitManager::setFormation`. |
 | **Gatilhos de cenário** | `ScenarioController`. |
 
-Três exemplos, passo a passo
-----------------------------
+Quatro exemplos, passo a passo
+------------------------------
 
 **Clicar com o botão direito num inimigo com arqueiros selecionados**
 
@@ -200,6 +202,23 @@ Três exemplos, passo a passo
    de vida acabam, `Unit::kill` libera o espaço do alvo no mapa e começa a
    animação de morte. Depois o `UnitManager` troca a unidade morta por um
    cadáver (`UnitFactory::createCorpseFor`).
+
+**Mover um exército**
+
+1. Um clique direito no chão com soldados selecionados chama
+   `UnitManager::moveUnitsTo`. Os soldados (dois ou mais) vão numa
+   `Formation`, na formação do primeiro deles; aldeões e navios se espalham
+   em volta do destino como antes.
+2. `Formation::create` os põe em fileiras com `Formation::layout`, virados
+   para o destino, e manda cada um para o seu lugar em volta do meio do
+   grupo: eles entram em formação.
+3. Quando todos estão no lugar (ou depois de alguns segundos), cada um
+   recebe um `ActionMove` até o seu lugar no destino, não mais rápido que o
+   mais lento deles (`ActionMove::setSpeedLimit`). No caminho,
+   `Formation::update` segura os que estão na frente e deixa os de trás
+   alcançarem, para o grupo manter a forma.
+4. Uma unidade que recebe outra ordem, ou que começa uma luta sozinha, sai
+   da formação; as outras continuam.
 
 **Treinar um aldeão**
 

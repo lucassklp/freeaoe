@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "Entity.h"
+#include "Formation.h"
 #include "UnitActionHandler.h"
 #include "core/Constants.h"
 #include "core/ResourceMap.h"
@@ -134,6 +135,9 @@ struct Unit : public Entity
         StandGround,
         NoAttack
     } stance = Stance::Aggressive;
+
+    /// How it stands and walks with the others it is moved with
+    FormationType formation = FormationType::Line;
 
     UnitActionHandler actions;
     std::vector<Annex> annexes;

@@ -72,6 +72,7 @@ public:
     void research(const std::shared_ptr<Unit> &building, const int techId) override;
     void stop(const Units &units) override;
     void setStance(const Units &units, const int stance) override;
+    void setFormation(const Units &units, const int formation) override;
     void garrison(const Units &units, const std::shared_ptr<Unit> &target) override;
     void ungarrison(const std::shared_ptr<Unit> &building, const std::shared_ptr<Unit> &unit) override;
     void deleteUnits(const Units &units) override;

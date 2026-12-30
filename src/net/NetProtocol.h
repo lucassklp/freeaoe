@@ -18,7 +18,7 @@
 namespace net {
 
 constexpr uint32_t Magic = 0x454F4146; // "FAOE" as bytes
-constexpr uint8_t ProtocolVersion = 1;
+constexpr uint8_t ProtocolVersion = 2;
 constexpr uint16_t DefaultPort = 27015;
 constexpr size_t HeaderSize = 24;
 constexpr size_t MaxDatagramSize = 1200;
@@ -105,6 +105,7 @@ enum class CommandType : uint8_t {
     Ungarrison = 9,
     Delete = 10,
     Resign = 11,
+    Formation = 12,
 };
 const char *commandTypeName(const CommandType type);
 
@@ -290,7 +291,7 @@ struct StartMsg {
 struct CommandMsg {
     uint32_t commandId = 0; // chosen by the client, echoed in the result
     CommandType type = CommandType::Stop;
-    uint8_t param = 0;      // Stance: the stance; Build: the orientation
+    uint8_t param = 0;      // Stance: the stance; Formation: the formation; Build: the orientation
     uint16_t typeId = 0;    // Build/Train: unit type; Research: tech id
     uint16_t count = 0;     // Train: how many
     uint32_t target = 0;    // ActOn/Garrison: target unit; Train/Research/Ungarrison: building
@@ -362,6 +363,7 @@ struct SnapshotUnit {
 
     // Only for own units
     uint8_t stance = 0;
+    uint8_t formation = 0;     // FormationType
     uint8_t queueLength = 0;
     uint16_t producing = NoType;
     uint8_t producingResearch = 0;

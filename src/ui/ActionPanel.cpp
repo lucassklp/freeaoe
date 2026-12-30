@@ -183,6 +183,7 @@ void ActionPanel::draw()
             m_renderTarget->draw(m_researchIcons[button.iconId], buttonPosition(button.index));
             break;
         case InterfaceButton::AttackStance:
+        case InterfaceButton::Formation:
         case InterfaceButton::Other:
             m_renderTarget->draw(m_commandIcons[button.action], buttonPosition(button.index));
             break;
@@ -290,6 +291,10 @@ std::string ActionPanel::helpTextId(const ActionPanel::Command icon)
         { Command::AttackGround, 4923 },
         { Command::FlankFormation, 41023 },
         { Command::SpreadOutFormation, 41022 },
+        { Command::NormalFormationEnabled, 41021 },
+        { Command::BoxFormationEnabled, 41020 },
+        { Command::FlankFormationEnabled, 41023 },
+        { Command::SpreadOutFormationEnabled, 41022 },
         { Command::AbortTownBell, 41015 },
         { Command::RingTownBell, 41111 },
         { }
@@ -458,6 +463,55 @@ void ActionPanel::updateButtons()
     }
     if (unit->data()->InterfaceKind == genie::Unit::SoldiersInterface) {
         addMilitaryButtons(unit);
+    }
+    addFormationButtons();
+}
+
+void ActionPanel::addFormationButtons()
+{
+    if (!m_unitManager) {
+        return;
+    }
+
+    // Only when there are at least two to stand in formation
+    Unit::Ptr first;
+    size_t count = 0;
+    for (const Unit::Ptr &unit : m_unitManager->ownSelectedUnits()) {
+        if (!Formation::canJoin(*unit)) {
+            continue;
+        }
+        count++;
+        if (!first || unit->id < first->id) {
+            first = unit;
+        }
+    }
+    if (count < 2) {
+        return;
+    }
+
+    // The one they move in is the first one's (see UnitManager::moveUnitsTo)
+    const FormationType current = first->formation;
+    struct Choice {
+        FormationType type;
+        Command command;
+        Command enabledCommand;
+    };
+    static const Choice choices[] = {
+        { FormationType::Line, Command::LineFormation, Command::NormalFormationEnabled },
+        { FormationType::Box, Command::BoxFormation, Command::BoxFormationEnabled },
+        { FormationType::Staggered, Command::SpreadOutFormation, Command::SpreadOutFormationEnabled },
+        { FormationType::Flank, Command::FlankFormation, Command::FlankFormationEnabled },
+    };
+
+    int index = 10;
+    for (const Choice &choice : choices) {
+        InterfaceButton button;
+        button.type = InterfaceButton::Formation;
+        button.showBorder = false;
+        button.interfacePage = 0;
+        button.index = index++;
+        button.action = choice.type == current ? choice.enabledCommand : choice.command;
+        currentButtons.push_back(button);
     }
 }
 
@@ -698,6 +752,42 @@ void ActionPanel::handleButtonClick(const ActionPanel::InterfaceButton &button)
         }
         for (const Unit::Ptr &unit : m_selectedUnits) {
             unit->stance = newStance;
+        }
+
+        updateButtons();
+
+    } else if (button.type == InterfaceButton::Formation) {
+        FormationType type = FormationType::Line;
+        switch(button.action) {
+        case Command::LineFormation:
+        case Command::NormalFormationEnabled:
+            type = FormationType::Line;
+            break;
+        case Command::BoxFormation:
+        case Command::BoxFormationEnabled:
+            type = FormationType::Box;
+            break;
+        case Command::SpreadOutFormation:
+        case Command::SpreadOutFormationEnabled:
+            type = FormationType::Staggered;
+            break;
+        case Command::FlankFormation:
+        case Command::FlankFormationEnabled:
+            type = FormationType::Flank;
+            break;
+        default:
+            return;
+        }
+
+        const UnitVector units = m_unitManager->ownSelectedUnits();
+        if (m_unitManager->commandSink()) {
+            // The server forms them up, here only the button changes
+            m_unitManager->commandSink()->setFormation(units, int(type));
+            for (const Unit::Ptr &unit : units) {
+                unit->formation = type;
+            }
+        } else {
+            m_unitManager->setFormation(units, type);
         }
 
         updateButtons();

@@ -626,6 +626,9 @@ void NetClient::applySnapshot(const SnapshotMsg &snapshot)
 
         if (u.flags & UnitFlags::Own) {
             unit->stance = Unit::Stance(u.stance);
+            if (u.formation <= uint8_t(LastFormationType)) {
+                unit->formation = FormationType(u.formation);
+            }
         }
 
         // Garrison
@@ -859,6 +862,17 @@ void NetClient::setStance(const Units &units, const int stance)
     command.type = CommandType::Stance;
     command.units = serverIds(units);
     command.param = uint8_t(std::clamp(stance, 0, 3));
+    if (!command.units.empty()) {
+        sendCommand(command);
+    }
+}
+
+void NetClient::setFormation(const Units &units, const int formation)
+{
+    CommandMsg command;
+    command.type = CommandType::Formation;
+    command.units = serverIds(units);
+    command.param = uint8_t(std::clamp(formation, 0, int(LastFormationType)));
     if (!command.units.empty()) {
         sendCommand(command);
     }

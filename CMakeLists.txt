@@ -257,6 +257,8 @@ set(MECHANICS_SRC
     src/mechanics/UnitActionHandler.h
     src/mechanics/UnitFactory.cpp
     src/mechanics/UnitFactory.h
+    src/mechanics/Formation.cpp
+    src/mechanics/Formation.h
     src/mechanics/UnitManager.cpp
     src/mechanics/UnitManager.h
     src/mechanics/UnitCommandSink.h
