@@ -19,6 +19,12 @@ constexpr int32_t HeuristicFactor = 3;
 // How far apart the points on a line are checked, in pixels
 constexpr float LineStep = 4.f;
 
+// A stretch is turned into a diagonal and a straight part only if it is
+// further than this from all of the 8 directions, in degrees and in pixels
+// (how far its end is to the side of the closest direction)
+constexpr float AlignMinAngle = 5.f * float(M_PI) / 180.f;
+constexpr float AlignMinOffset = 8.f;
+
 struct Neighbour {
     int dx, dy;
 };
@@ -326,7 +332,7 @@ SearchResult GridAStar::find(const SearchRules &rules, const SearchRequest &requ
 std::vector<MapPos> GridAStar::smooth(const SearchRules &rules, const MapPos &start, const std::vector<MapPos> &points) noexcept
 {
     if (points.size() <= 1) {
-        return points;
+        return alignToDirections(rules, start, points);
     }
 
     // Only the points where the direction changes
@@ -360,7 +366,70 @@ std::vector<MapPos> GridAStar::smooth(const SearchRules &rules, const MapPos &st
         anchor = corners[furthest];
         i = furthest + 1;
     }
-    return smoothed;
+    return alignToDirections(rules, start, smoothed);
+}
+
+std::vector<MapPos> GridAStar::alignToDirections(const SearchRules &rules, const MapPos &start, const std::vector<MapPos> &points) noexcept
+{
+    std::vector<MapPos> aligned;
+    aligned.reserve(points.size() * 2);
+
+    MapPos from = start;
+    // The way we went on the last stretch, -1, 0 or 1 along each axis
+    int lastX = 0;
+    int lastY = 0;
+    for (const MapPos &to : points) {
+        const float dx = to.x - from.x;
+        const float dy = to.y - from.y;
+        const float longer = std::max(std::abs(dx), std::abs(dy));
+        const float shorter = std::min(std::abs(dx), std::abs(dy));
+        const int signX = dx < 0.f ? -1 : 1;
+        const int signY = dy < 0.f ? -1 : 1;
+
+        // How far from the closest of the 8 directions
+        const float fromAxis = std::atan2(shorter, longer);
+        const float angleOff = std::min(fromAxis, float(M_PI_4) - fromAxis);
+        const float sideways = std::min(shorter, (longer - shorter) * float(M_SQRT1_2));
+
+        bool split = false;
+        if (angleOff > AlignMinAngle && sideways > AlignMinOffset) {
+            // Diagonal first, or straight first: the one that goes on the way
+            // we came, if it does, otherwise the diagonal first
+            const int straightX = std::abs(dx) >= std::abs(dy) ? signX : 0;
+            const int straightY = std::abs(dx) >= std::abs(dy) ? 0 : signY;
+            const MapPos diagonalFirst(from.x + signX * shorter, from.y + signY * shorter, to.z);
+            const MapPos straightFirst(to.x - signX * shorter, to.y - signY * shorter, to.z);
+            const bool straightGoesOn = lastX == straightX && lastY == straightY;
+            const MapPos &preferred = straightGoesOn ? straightFirst : diagonalFirst;
+            const MapPos &other = straightGoesOn ? diagonalFirst : straightFirst;
+            for (const MapPos *corner : {&preferred, &other}) {
+                if (rules.lineClear(from, *corner) && rules.lineClear(*corner, to)) {
+                    aligned.push_back(*corner);
+                    const bool straightAfter = corner == &diagonalFirst;
+                    lastX = straightAfter ? straightX : signX;
+                    lastY = straightAfter ? straightY : signY;
+                    split = true;
+                    break;
+                }
+            }
+        }
+        if (!split) {
+            // Along one of the directions already, or close: which one
+            if (fromAxis <= AlignMinAngle) {
+                lastX = std::abs(dx) >= std::abs(dy) ? signX : 0;
+                lastY = std::abs(dx) >= std::abs(dy) ? 0 : signY;
+            } else if (float(M_PI_4) - fromAxis <= AlignMinAngle) {
+                lastX = signX;
+                lastY = signY;
+            } else {
+                lastX = 0;
+                lastY = 0;
+            }
+        }
+        aligned.push_back(to);
+        from = to;
+    }
+    return aligned;
 }
 
 } // namespace pathfinding

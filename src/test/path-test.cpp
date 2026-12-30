@@ -1967,6 +1967,67 @@ void testClickingUnits()
     CHECK(attacksAt(inFront + onTreeOnly));
 }
 
+/// Units are drawn facing one of 8 directions: walking at another angle they
+/// look like they slide sideways. Off at an angle in the open, a unit goes
+/// diagonally and then straight, not along a line in between
+void testWalksAlongDirections()
+{
+    World world = makeWorld(40, [](World &world, GameState &state) {
+        // Something to go around too
+        for (int y = 14; y <= 22; y++) {
+            placeTree(world, state, 22, y);
+        }
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+
+    const auto offDirections = [](const float dx, const float dy) {
+        const float fromAxis = std::atan2(std::min(std::abs(dx), std::abs(dy)), std::max(std::abs(dx), std::abs(dy)));
+        return std::min(fromAxis, float(M_PI_4) - fromAxis) * 180.f / float(M_PI);
+    };
+
+    const struct {
+        const char *name;
+        MapPos from;
+        MapPos to;
+    } walks[] = {
+        { "in the open, at 27 degrees", MapPos(4.5f * Tile, 4.5f * Tile), MapPos(24.5f * Tile, 14.5f * Tile) },
+        { "in the open, at 11 degrees", MapPos(4.5f * Tile, 30.5f * Tile), MapPos(34.5f * Tile, 36.5f * Tile) },
+        { "around the end of a tree line", MapPos(15.5f * Tile, 19.5f * Tile), MapPos(30.5f * Tile, 12.5f * Tile) },
+    };
+    for (const auto &walk : walks) {
+        const Unit::Ptr villager = spawn(state, world.players[1], Villager, walk.from.x / Tile, walk.from.y / Tile);
+        REQUIRE(villager, return);
+        const std::shared_ptr<ActionMove> move = ActionMove::moveUnitTo(villager, walk.to);
+        REQUIRE(move, return);
+        villager->actions.setCurrentAction(move);
+
+        float walked = 0.f;
+        float walkedOff = 0.f;
+        float straightLine = villager->position().distance(walk.to);
+        MapPos previous = villager->position();
+        for (Time time = 1000; time < 61000 && villager->actions.currentAction() == move; time += 50) {
+            state.update(time);
+            const MapPos now = villager->position();
+            const float step = now.distance(previous);
+            if (step > 0.01f) {
+                walked += step;
+                // The last bit to the exact spot is short, and allowed to be off
+                if (offDirections(now.x - previous.x, now.y - previous.y) > 5.f && now.distance(walk.to) > Tile / 2) {
+                    walkedOff += step;
+                }
+            }
+            previous = now;
+        }
+        const float arrived = villager->position().distance(walk.to);
+        std::cout << "  walking " << walk.name << ": " << int(100.f * walkedOff / std::max(walked, 1.f)) << "% of the way off the 8 directions, " << int(100.f * walked / straightLine) << "% of the straight line, ended " << arrived / Tile << " tiles from the spot" << std::endl;
+        CHECK(arrived < Tile / 2);
+        CHECK(walkedOff < walked * 0.1f);
+        CHECK(walked < straightLine * 1.3f);
+        state.unitManager()->remove(villager);
+    }
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -2002,6 +2063,7 @@ int main(int argc, char *argv[])
 
     std::cout << "search" << std::endl;
     testStraightLine();
+    testWalksAlongDirections();
     testForestCup();
     testFacing();
     testUnreachable();

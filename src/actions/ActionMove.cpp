@@ -1090,6 +1090,8 @@ bool ActionMove::pathFromField() noexcept
         return false;
     }
 
+    // To our own spot too, along the directions we are drawn in
+    points = pathfinding::GridAStar::alignToDirections(rules, position, points);
     m_path.assign(points.rbegin(), points.rend());
     m_hadPath = true;
     m_pathFromField = true;
@@ -1128,8 +1130,19 @@ bool ActionMove::collectPath() noexcept
 
     // We may have walked on while waiting, don't go back for the first points
     // (unless the way there is around the units next to us)
-    while (path.size() > 1 && nearby.lineClear(unit->position(), path[path.size() - 2])) {
+    // (only if we did walk: the corners of the path are there to keep us
+    // along the directions we are drawn in, see alignToDirections())
+    bool skipped = false;
+    while (path.size() > 1 && unit->position() != m_pendingStart && nearby.lineClear(unit->position(), path[path.size() - 2])) {
         path.pop_back();
+        skipped = true;
+    }
+    // Straight from here to there now, along the directions we are drawn in
+    if (skipped) {
+        const std::vector<MapPos> firstStretch = pathfinding::GridAStar::alignToDirections(nearby, unit->position(), {path.back()});
+        if (firstStretch.size() > 1) {
+            path.push_back(firstStretch.front());
+        }
     }
 
     m_path = std::move(path);

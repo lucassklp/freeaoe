@@ -86,8 +86,16 @@ class GridAStar
 public:
     SearchResult find(const SearchRules &rules, const SearchRequest &request) noexcept;
 
-    /// Leaves out the points we can walk past in a straight line
+    /// Leaves out the points we can walk past in a straight line, and then
+    /// keeps to the directions the units are drawn in (see alignToDirections())
     static std::vector<MapPos> smooth(const SearchRules &rules, const MapPos &start, const std::vector<MapPos> &points) noexcept;
+
+    /// The units are drawn facing one of 8 directions (along the map's axes
+    /// and diagonals): walking at any other angle they look like they slide
+    /// sideways. So a straight stretch at another angle becomes a diagonal
+    /// part and a straight part, where both are clear; nearly aligned or
+    /// short ones are left alone
+    static std::vector<MapPos> alignToDirections(const SearchRules &rules, const MapPos &start, const std::vector<MapPos> &points) noexcept;
 
 private:
     struct Entry {
