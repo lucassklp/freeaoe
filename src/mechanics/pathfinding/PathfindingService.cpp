@@ -79,20 +79,32 @@ void PathfindingService::queue(const PathTicket &ticket) noexcept
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_queue.push_back(ticket);
+        if (ticket->prepareOnly) {
+            m_queue.push_back(ticket);
+        } else {
+            // Paths are due in a couple of updates, graphs only some time:
+            // ahead of the graphs, so a path never waits for one to be built
+            // that it doesn't need. The paths come out the same whoever
+            // builds what when
+            const std::deque<PathTicket>::iterator firstPrepare = std::find_if(m_queue.begin(), m_queue.end(), [](const PathTicket &queued) {
+                return queued->prepareOnly;
+            });
+            m_queue.insert(firstPrepare, ticket);
+        }
     }
     m_wakeWorkers.notify_one();
 }
 
-void PathfindingService::prepare(SearchRules rules) noexcept
+PathTicket PathfindingService::prepare(SearchRules rules) noexcept
 {
     if (m_workers.empty()) {
-        return;
+        return nullptr; // built by the first search that needs it, which is right here anyway
     }
     PathTicket ticket = std::make_shared<PathJob>();
     ticket->rules = std::move(rules);
     ticket->prepareOnly = true;
     queue(ticket);
+    return ticket;
 }
 
 SearchResult PathfindingService::take(const PathTicket &ticket) noexcept

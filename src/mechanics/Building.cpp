@@ -424,6 +424,9 @@ bool Building::updateGate(const Time time) noexcept
     if (!doorAnnex) {
         return false;
     }
+    // While it is open the annex has the open door, so the closed one is kept
+    // aside. An upgrade (fortified walls) can't make it stale: buildings are
+    // upgraded in place, in the same unit data it points to
     const genie::Unit &closed = m_gateOpen && m_closedDoor ? *m_closedDoor : *doorAnnex->data();
 
     // Drawn anew (e. g. the next age): the gate is closed again, so the door too

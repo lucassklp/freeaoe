@@ -199,6 +199,11 @@ void Unit::setPlayer(const std::shared_ptr<Player> &newPlayer)
     for (const Annex &annex : annexes) {
         annex.unit->setPlayer(newPlayer);
     }
+
+    // Gates let their owner through, and the grid keeps who that is
+    if (const MapPtr map = this->map()) {
+        map->refreshObstacle(*this);
+    }
 }
 
 ScreenRect Unit::screenRect() const noexcept
@@ -521,6 +526,11 @@ void Unit::setUnitData(const genie::Unit &data_) noexcept
             continue;
         }
         actions.m_autoTargetTasks.add(task);
+    }
+
+    // A new size or obstruction (an upgrade, a gate door opening) changes what it blocks
+    if (const MapPtr map = this->map()) {
+        map->refreshObstacle(*this);
     }
 }
 

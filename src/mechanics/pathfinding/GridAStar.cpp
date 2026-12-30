@@ -178,7 +178,8 @@ SearchResult GridAStar::find(const SearchRules &rules, const SearchRequest &requ
         }
         const float centerX = ObstacleCells::centerOf(x);
         const float centerY = ObstacleCells::centerOf(y);
-        if (std::abs(centerX - request.goal.x) <= request.goalHalfWidth && std::abs(centerY - request.goal.y) <= request.goalHalfHeight) {
+        if (std::abs(centerX - request.goal.x) <= request.goalHalfWidth && std::abs(centerY - request.goal.y) <= request.goalHalfHeight &&
+                (request.goalRadius <= 0.f || MapPos(centerX, centerY).distance(request.goal) <= request.goalRadius)) {
             return true;
         }
         // Next to the goal cell, when the goal is fine but its cell center isn't

@@ -88,6 +88,11 @@ private:
     std::vector<MapPos> findPath(const MapPos &start, const MapPos &end, const bool local) noexcept;
     pathfinding::SearchRules searchRules(const UnitPtr &unit, const MapPos &around) const noexcept;
     pathfinding::SearchRequest searchRequest(const MapPos &start, const MapPos &end, const bool local) const noexcept;
+    /// How close to a point on the way is close enough, when it can't be
+    /// stood on (somebody is there)
+    float waypointSlack() const noexcept;
+    /// Whether somebody who isn't walking (so won't be gone soon) stands there
+    bool takenByStandingUnit(const MapPos &pos) noexcept;
     static std::vector<MapPos> toWalkingOrder(const pathfinding::SearchResult &result, const MapPos &start, const MapPos &end, const bool local) noexcept;
 
     /// Starts looking for a path to m_destination, on the pathfinding threads

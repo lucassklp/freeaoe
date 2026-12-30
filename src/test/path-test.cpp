@@ -69,6 +69,7 @@ enum UnitIds {
     GateAlongX = 490,
     GateAlongY = 487, // what villagers build
     Mangonel = 280,
+    FortifiedWall = 194, // the research
 };
 
 constexpr float Tile = Constants::TILE_SIZE_F;
@@ -801,6 +802,51 @@ void testHierarchical()
     CHECK(lengthOf(request.start, shortcut.waypoints) < hierarchicalLength);
 }
 
+/// The graphs take long to build on a big forested map: they are built while
+/// the game loads, so the first long order doesn't hold up the game
+void testGraphsReadyAtStart()
+{
+    const int size = Constants::MAP_MAX_SIZE;
+    std::mt19937 random(43);
+    // Walls to zigzag through, too far for a plain search, and a forest
+    World world = makeWorld(size, [&random, size](World &world, GameState &state) {
+        int wall = 0;
+        for (int x = 40; x < size - 20; x += 40, wall++) {
+            const int gapStart = (wall % 2) ? 0 : size - 8;
+            for (int y = 0; y < size; y++) {
+                if (y < gapStart || y >= gapStart + 8) {
+                    placeTree(world, state, x, y);
+                }
+            }
+        }
+        std::uniform_int_distribution<int> tile(4, size - 5);
+        for (int i = 0; i < 6000; i++) {
+            placeTree(world, state, tile(random), tile(random));
+        }
+        REQUIRE(spawn(state, world.players[1], Villager, 2.5f, 2.5f), return);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    Unit::Ptr villager;
+    for (const Unit::Ptr &unit : state.unitManager()->units()) {
+        if (unit->data()->ID == Villager) {
+            villager = unit;
+        }
+    }
+    REQUIRE(villager, return);
+
+    state.unitManager()->moveUnitTo(villager, MapPos((size - 2.5f) * Tile, (size - 2.5f) * Tile));
+    double slowest = 0.;
+    for (Time time = 1000; time < 2000; time += 50) {
+        const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+        state.update(time);
+        slowest = std::max(slowest, msSince(started));
+    }
+    std::cout << "  first long order on a " << size << " map with walls and 6000 trees: slowest update " << slowest << " ms" << std::endl;
+    CHECK(slowest < 50.);
+    CHECK(villager->position().distance(MapPos(2.5f * Tile, 2.5f * Tile)) > 0.f);
+}
+
 /// Trees everywhere, as on a real map: few clusters are open
 void testHierarchicalForest()
 {
@@ -1227,6 +1273,72 @@ bool gateDrawnOpen(Unit &gate)
     return gateDrawn(gate) == 1;
 }
 
+const genie::Unit *gateDoorData(Unit &gate)
+{
+    for (const Unit::Annex &annex : gate.annexes) {
+        const genie::Unit *door = annex.unit ? annex.unit->data() : nullptr;
+        if (door && door->Class == genie::Unit::Gate && door->Building.TransformUnit >= 0) {
+            return door;
+        }
+    }
+    return nullptr;
+}
+
+/// Fortified walls change the gate, also while it stands open: once it
+/// closes, the door has to be the fortified one
+void testGateAcrossAges(const int gateType)
+{
+    World world = makeWorld(30, [gateType](World &world, GameState &state) {
+        REQUIRE(spawn(state, world.players[1], gateType, 15.f, 15.5f), return);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    Unit::Ptr gate;
+    for (const Unit::Ptr &unit : state.unitManager()->units()) {
+        if (unit->data()->ID == gateType) {
+            gate = unit;
+        }
+    }
+    REQUIRE(gate, return);
+    const std::string headBefore = gate->data()->Name;
+    const genie::Unit *closedBefore = gateDoorData(*gate);
+    REQUIRE(closedBefore, return);
+    const uint16_t closedId = closedBefore->ID;
+    const std::string nameBefore = closedBefore->Name;
+    const int graphicBefore = closedBefore->StandingGraphic.first;
+
+    // Somebody standing in the doorway keeps it open
+    const Unit::Ptr villager = spawn(state, world.players[1], Villager, 15.f, 15.5f);
+    REQUIRE(villager, return);
+    Time time = 1000;
+    for (; time < 3000; time += 50) {
+        state.update(time);
+    }
+    CHECK(gateDrawnOpen(*gate));
+
+    world.players[1]->applyResearch(FortifiedWall);
+    bool drawnTwoWays = false;
+    for (const Time end = time + 2000; time < end; time += 50) {
+        state.update(time);
+        drawnTwoWays = drawnTwoWays || gateDrawn(*gate) < 0;
+    }
+    CHECK(!drawnTwoWays);
+
+    // And away again, so it closes
+    villager->setPosition(MapPos(15.f * Tile, 5.5f * Tile));
+    for (const Time end = time + 3000; time < end; time += 50) {
+        state.update(time);
+    }
+    const genie::Unit *closedAfter = gateDoorData(*gate);
+    REQUIRE(closedAfter, return);
+    const genie::Unit &current = world.players[1]->civilization.unitData(closedId);
+    std::cout << "  gate " << gateType << " " << headBefore << " -> " << gate->data()->Name << ", closed after fortified walls: door " << nameBefore << " (graphic " << graphicBefore << ") -> " << closedAfter->Name << " (graphic " << closedAfter->StandingGraphic.first << "), the civilization has " << current.Name << " (graphic " << current.StandingGraphic.first << ")" << std::endl;
+    CHECK(!gateDrawnOpen(*gate));
+    CHECK(gateDrawn(*gate) == 0);
+    CHECK(closedAfter->StandingGraphic.first == current.StandingGraphic.first);
+    CHECK(closedAfter->ObstructionType == current.ObstructionType);
+}
+
 void testGate()
 {
     const auto gateWorld = [](const int gateOwner) {
@@ -1460,6 +1572,85 @@ void testGateDrawOrder()
     }));
 }
 
+/// Gates are kept in a list apart, which has to lose the ones that go, or
+/// turn solid, right away
+void testGateListFollowsChanges()
+{
+    pathfinding::PassabilityGrid grid;
+    grid.reset(30, 30);
+    pathfinding::Footprint gate;
+    gate.x = 5.f * Tile;
+    gate.y = 5.f * Tile;
+    gate.halfWidth = Tile;
+    gate.halfHeight = Tile / 2.f;
+    gate.gate = true;
+    gate.owner = 1;
+    pathfinding::Footprint otherGate = gate;
+    otherGate.x = 20.f * Tile;
+    grid.add(1, gate);
+    grid.add(2, otherGate);
+    CHECK(grid.blockedByGate(gate.x, gate.y, 4.f, 4.f, 2));
+    CHECK(!grid.blockedByGate(gate.x, gate.y, 4.f, 4.f, 1));
+
+    grid.remove(1);
+    std::cout << "  removed gate: " << (grid.blockedByGate(gate.x, gate.y, 4.f, 4.f, 2) ? "still blocks" : "gone") << std::endl;
+    CHECK(!grid.blockedByGate(gate.x, gate.y, 4.f, 4.f, 2));
+    CHECK(grid.blockedByGate(otherGate.x, otherGate.y, 4.f, 4.f, 2));
+
+    // Turning solid: blocks everybody, as a solid thing, not as a gate
+    pathfinding::Footprint solid = otherGate;
+    solid.gate = false;
+    grid.add(2, solid);
+    CHECK(!grid.blockedByGate(otherGate.x, otherGate.y, 4.f, 4.f, 2));
+    CHECK(!grid.fits(otherGate.x, otherGate.y, 4.f, 4.f));
+
+    // And back
+    grid.add(2, otherGate);
+    CHECK(grid.blockedByGate(otherGate.x, otherGate.y, 4.f, 4.f, 2));
+    CHECK(grid.fits(otherGate.x, otherGate.y, 4.f, 4.f));
+}
+
+/// Who a gate lets through follows its owner, e. g. after a conversion
+void testConvertedGate()
+{
+    World world = makeWorld(30, [](World &world, GameState &state) {
+        for (int x = 0; x < 30; x++) {
+            if (x >= 13 && x < 17) {
+                continue;
+            }
+            REQUIRE(spawn(state, world.players[0], StoneWall, x + 0.5f, 15.5f), return);
+        }
+        REQUIRE(spawn(state, world.players[0], GateAlongX, 15.f, 15.5f), return);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    Unit::Ptr gate;
+    for (const Unit::Ptr &unit : state.unitManager()->units()) {
+        if (unit->data()->ID == GateAlongX) {
+            gate = unit;
+        }
+    }
+    REQUIRE(gate, return);
+    const pathfinding::PassabilityGrid &grid = state.map()->passability();
+    const MapPos door = gate->position();
+    const int us = world.players[1]->playerId;
+    CHECK(grid.blockedByGate(door.x, door.y, 4.f, 4.f, us));
+
+    gate->setPlayer(world.players[1]);
+    std::cout << "  gate given to us: " << (grid.blockedByGate(door.x, door.y, 4.f, 4.f, us) ? "still closed for us" : "ours to go through") << std::endl;
+    CHECK(!grid.blockedByGate(door.x, door.y, 4.f, 4.f, us));
+    CHECK(grid.blockedByGate(door.x, door.y, 4.f, 4.f, world.players[0]->playerId));
+
+    const Unit::Ptr villager = spawn(state, world.players[1], Villager, 15.f, 5.5f);
+    REQUIRE(villager, return);
+    const MapPos target(15.f * Tile, 25.5f * Tile);
+    state.unitManager()->moveUnitTo(villager, target);
+    for (Time time = 1000; time < 61000 && villager->position().distance(target) > Tile; time += 50) {
+        state.update(time);
+    }
+    CHECK(villager->position().y > 16.f * Tile);
+}
+
 void testDemolishedGate()
 {
     // Somebody else's gate in a wall: closed for us until it is gone
@@ -1496,6 +1687,112 @@ void testDemolishedGate()
     }
     std::cout << "  through where a gate was demolished: " << (villager->position().y > 16.f * Tile ? "went through" : "still blocked") << std::endl;
     CHECK(villager->position().y > 16.f * Tile);
+}
+
+/// In range is a circle for units: coming in on the diagonal, the corner of
+/// a square around the target is out of range
+void testRangeOnTheDiagonal()
+{
+    // An enemy in a clearing, with 3 tiles of forest around it: nobody gets
+    // in, but arrows fly over. A real enemy: gaia soldiers join whoever comes close
+    World world = makeWorld(30, [](World &world, GameState &state) {
+        world.players.push_back(std::make_shared<Player>(2, 1, state.map()));
+        state.setPlayers(world.players, world.players[1]);
+        for (int y = 11; y <= 17; y++) {
+            for (int x = 11; x <= 17; x++) {
+                if (x != 14 || y != 14) {
+                    placeTree(world, state, x, y);
+                }
+            }
+        }
+        REQUIRE(spawn(state, world.players[2], Militia, 14.5f, 14.5f), return);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    Unit::Ptr target;
+    for (const Unit::Ptr &unit : state.unitManager()->units()) {
+        if (unit->data()->ID == Militia) {
+            target = unit;
+        }
+    }
+    REQUIRE(target, return);
+
+    const Unit::Ptr archer = spawn(state, world.players[1], Archer, 6.5f, 6.5f);
+    REQUIRE(archer, return);
+    const Task task = archer->actions.findTaskWithTarget(target);
+    CHECK(task.data);
+    REQUIRE(task.data, return);
+
+    // One walk has to do: an attack that finds itself out of range again
+    // walks again, but a path that ends out of range is given up on
+    const std::shared_ptr<ActionMove> move = ActionMove::moveUnitTo(archer, target);
+    REQUIRE(move, return);
+    move->maxDistance = archer->data()->Combat.MaxRange * Tile;
+    archer->actions.setCurrentAction(move);
+    Time time = 1000;
+    for (; time < 61000 && archer->actions.currentAction() == move; time += 50) {
+        state.update(time);
+    }
+    const float walkedTo = ActionMove::reachGap(*archer, *target) / Tile;
+    std::cout << "  one walk to shooting range on the diagonal: stopped " << walkedTo << " tiles from it, at " << archer->position() << std::endl;
+    CHECK(walkedTo <= archer->data()->Combat.MaxRange);
+
+    IAction::assignTask(task, archer, IAction::AssignType::Replace);
+    for (; time < 61000 && archer->lastAttackTime <= 0; time += 50) {
+        state.update(time);
+    }
+    // Whether the arrows hit is up to them; walking into range is ours
+    const float gap = ActionMove::reachGap(*archer, *target) / Tile;
+    std::cout << "  archer (range " << archer->data()->Combat.MaxRange << ") at a unit in a clearing, from the diagonal: " << (archer->lastAttackTime > 0 ? "shooting" : "never shot") << ", " << gap << " tiles from it" << std::endl;
+    CHECK(archer->lastAttackTime > 0);
+    CHECK(gap <= archer->data()->Combat.MaxRange);
+}
+
+/// Walking to shooting range, around somebody standing on a corner of the
+/// path: the way around has to get to that corner, not just somewhere in
+/// range of the target
+void testRangedWayAround()
+{
+    // A line of trees to go around, the target behind it
+    World world = makeWorld(40, [](World &world, GameState &state) {
+        world.players.push_back(std::make_shared<Player>(2, 1, state.map()));
+        state.setPlayers(world.players, world.players[1]);
+        for (int y = 0; y < 25; y++) {
+            placeTree(world, state, 15, y);
+        }
+        REQUIRE(spawn(state, world.players[2], Militia, 22.5f, 10.5f), return);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    Unit::Ptr target;
+    for (const Unit::Ptr &unit : state.unitManager()->units()) {
+        if (unit->data()->ID == Militia) {
+            target = unit;
+        }
+    }
+    REQUIRE(target, return);
+
+    const Unit::Ptr archer = spawn(state, world.players[1], Archer, 8.5f, 10.5f);
+    REQUIRE(archer, return);
+    const std::shared_ptr<ActionMove> move = ActionMove::moveUnitTo(archer, target);
+    REQUIRE(move, return);
+    move->maxDistance = archer->data()->Combat.MaxRange * Tile;
+    IAction::UpdateResult result;
+    plan(move, result);
+    REQUIRE(move->path().size() >= 2, return);
+    // Walked from the back: the corner at the end of the trees comes first
+    const MapPos corner = move->path().back();
+    REQUIRE(spawn(state, world.players[1], Villager, corner.x / Tile, corner.y / Tile), return);
+
+    archer->actions.setCurrentAction(move);
+    Time time = 1000;
+    for (; time < 61000 && ActionMove::reachGap(*archer, *target) > move->maxDistance; time += 50) {
+        state.update(time);
+    }
+    const float gap = ActionMove::reachGap(*archer, *target) / Tile;
+    std::cout << "  to shooting range, somebody standing on the corner of the path at " << corner << ": " << (gap <= archer->data()->Combat.MaxRange ? "in range after " + std::to_string((time - 1000) / 1000) + " s" : "not in range after 60 s, stopped at " + std::to_string(archer->position().x / Tile) + ", " + std::to_string(archer->position().y / Tile)) << std::endl;
+    CHECK(gap <= archer->data()->Combat.MaxRange);
+    CHECK(time < 31000);
 }
 
 void testAttackGround()
@@ -1563,6 +1860,7 @@ int main(int argc, char *argv[])
     std::cout << "hierarchical" << std::endl;
     testHierarchical();
     testHierarchicalForest();
+    testGraphsReadyAtStart();
 
     std::cout << "groups" << std::endl;
     testGroupMove();
@@ -1572,6 +1870,12 @@ int main(int argc, char *argv[])
     testGate();
     testRamAttacksWall();
     testAttackGround();
+    testRangeOnTheDiagonal();
+    testRangedWayAround();
+    testGateListFollowsChanges();
+    testGateAcrossAges(GateAlongX);
+    testGateAcrossAges(GateAlongY);
+    testConvertedGate();
     testDemolishedGate();
     testGateDrawOrder();
 

@@ -24,6 +24,7 @@
 #include "resource/AssetManager.h"
 #include "resource/DataManager.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 #include "core/Constants.h"
@@ -335,6 +336,32 @@ bool Map::removeEntityFromTile(const unsigned int index, const size_t entityId) 
         it++;
     }
     return false;
+}
+
+void Map::refreshObstacle(const Unit &unit) noexcept
+{
+    // Only what is on the map: units get their owner and data before they are placed
+    const unsigned int col = unit.position().x / Constants::TILE_SIZE;
+    const unsigned int row = unit.position().y / Constants::TILE_SIZE;
+    const unsigned int index = row * cols_ + col;
+    if (unit.position().x < 0 || unit.position().y < 0 || col >= unsigned(cols_) || index >= m_tileUnits.size()) {
+        return;
+    }
+    const std::vector<std::weak_ptr<Entity>> &tileUnits = m_tileUnits[index];
+    const bool onMap = std::any_of(tileUnits.begin(), tileUnits.end(), [&unit](const std::weak_ptr<Entity> &entity) {
+        const EntityPtr locked = entity.lock();
+        return locked && locked->id == unit.id;
+    });
+    if (!onMap) {
+        return;
+    }
+
+    const std::vector<pathfinding::Footprint> footprints = pathfinding::PassabilityGrid::gridFootprintsOf(unit);
+    if (footprints.empty()) {
+        m_passability.remove(unit.id);
+    } else {
+        m_passability.add(unit.id, footprints);
+    }
 }
 
 void Map::addEntityAt(int col, int row, const EntityPtr &entity, int foundationTerrain) noexcept

@@ -460,7 +460,24 @@ IAction::UpdateResult ActionMove::update(Time time) noexcept
     }
 
     MapPos nextPos = m_path.back();
-    if (!isPassable(nextPos.x, nextPos.y)) {
+
+    // Somebody standing on a corner of the path: the search doesn't see
+    // units, so asking again would give the same corner. Walk on (the way
+    // around them is found when we bump into them), and close to the corner
+    // is as good as on it. Somebody walking is gone soon, and on the group's
+    // field asking again starts from where we are, so then we do ask again
+    bool waypointTakenByUnits = false;
+    while (!m_pathFromField && m_path.size() > 1 && !isPassable(nextPos.x, nextPos.y) && isPassableUncached(nextPos.x, nextPos.y, false) && takenByStandingUnit(nextPos)) {
+        const float closeEnough = waypointSlack() * float(M_SQRT2);
+        if (util::hypot(nextPos.x - unitPosition.x, nextPos.y - unitPosition.y) > closeEnough) {
+            waypointTakenByUnits = true;
+            break;
+        }
+        m_path.pop_back();
+        nextPos = m_path.back();
+    }
+
+    if (!waypointTakenByUnits && !isPassable(nextPos.x, nextPos.y)) {
 //        DBG << "next waypoint inaccessible, repathing" << unit->debugName;
 
         if (m_destination.rounded() == unit->position().rounded() || targetRect.contains(unit->position())) {
@@ -768,6 +785,43 @@ bool ActionMove::blocksWalking(const Unit &other) noexcept
     }
 }
 
+bool ActionMove::takenByStandingUnit(const MapPos &pos) noexcept
+{
+    const Unit::Ptr unit = m_unit.lock();
+    REQUIRE(unit, return false);
+    const float ownRadius = std::max(m_halfWidth, m_halfHeight);
+    const int tileX = int(pos.x / Constants::TILE_SIZE_F);
+    const int tileY = int(pos.y / Constants::TILE_SIZE_F);
+    bool taken = false;
+    for (int y = std::max(tileY - 1, 0); y <= std::min(tileY + 1, m_mapRows - 1); y++) {
+        for (int x = std::max(tileX - 1, 0); x <= std::min(tileX + 1, m_mapColumns - 1); x++) {
+            for (const std::weak_ptr<Entity> &entity : m_map->entitiesAt(x, y)) {
+                const Unit::Ptr other = Unit::fromEntity(entity);
+                if (!other || other->id == unit->id || !blocksWalking(*other)) {
+                    continue;
+                }
+                // The same as isPassableUncached()
+                const Size otherSize = other->clearanceSize();
+                const float clearance = std::max(ownRadius, std::max(otherSize.width, otherSize.height));
+                if (util::hypot(pos.x - other->position().x, pos.y - other->position().y) >= clearance) {
+                    continue;
+                }
+                const std::shared_ptr<IAction> action = other->actions.currentAction();
+                if (action && action->type == IAction::Type::Move) {
+                    return false;
+                }
+                taken = true;
+            }
+        }
+    }
+    return taken;
+}
+
+float ActionMove::waypointSlack() const noexcept
+{
+    return std::max(m_halfWidth, m_halfHeight) + 2.f * pathfinding::CellSize;
+}
+
 pathfinding::SearchRequest ActionMove::searchRequest(const MapPos &start, const MapPos &end, const bool local) const noexcept
 {
     pathfinding::SearchRequest request;
@@ -776,16 +830,30 @@ pathfinding::SearchRequest ActionMove::searchRequest(const MapPos &start, const 
     // Where we can stop: how close we have to get, and the size of a target unit
     request.goalHalfWidth = maxDistance;
     request.goalHalfHeight = maxDistance;
-    if (const Unit::Ptr targetUnit = m_targetUnit.lock()) {
+    const Unit::Ptr targetUnit = m_targetUnit.lock();
+    if (targetUnit) {
         const Size size = targetUnit->clearanceSize();
         request.goalHalfWidth += size.width;
         request.goalHalfHeight += size.height;
-        // Walls and buildings: we can only get as close as touching them
-        const float slack = reachSlack(*targetUnit);
-        if (slack > 0.f) {
-            request.goalHalfWidth += m_halfWidth + slack;
-            request.goalHalfHeight += m_halfHeight + slack;
-        }
+    }
+    // Walls and buildings: we can only get as close as touching them, and
+    // the gap is to their sides (see reachGap())
+    const float slack = targetUnit ? reachSlack(*targetUnit) : 0.f;
+    if (slack > 0.f) {
+        request.goalHalfWidth += m_halfWidth + slack;
+        request.goalHalfHeight += m_halfHeight + slack;
+    } else if (maxDistance > 0.f) {
+        // Units and spots on the ground: the range is a distance, so a
+        // circle; the corners of the square are further away
+        request.goalRadius = std::min(request.goalHalfWidth, request.goalHalfHeight);
+    }
+
+    // A way around something on the way to a point of the path has to get
+    // to that point, or right next to it; only the end, where we are going,
+    // can be anywhere in range
+    if (end != m_destination) {
+        request.goalHalfWidth = request.goalHalfHeight = waypointSlack();
+        request.goalRadius = 0.f;
     }
 
     if (local) {

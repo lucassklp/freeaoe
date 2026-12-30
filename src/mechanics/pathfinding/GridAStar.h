@@ -54,6 +54,9 @@ struct SearchRequest {
     /// close enough, on top of the goal itself
     float goalHalfWidth = 0.f;
     float goalHalfHeight = 0.f;
+    /// If above 0, also no further than this from the goal: a circle, for
+    /// ranges measured as distances (to a unit, not to a building)
+    float goalRadius = 0.f;
 
     /// How many points to expand before giving up, a count and not a time
     /// so the same search always gives the same result

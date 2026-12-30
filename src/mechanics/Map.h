@@ -144,6 +144,8 @@ public:
     const pathfinding::PassabilityGrid &passability() const noexcept { return m_passability; }
     /// What has died takes up no room any more, even while something still holds on to it
     void removeObstacle(const size_t entityId) noexcept { m_passability.remove(entityId); }
+    /// Puts what a unit on the map blocks in again, after its owner or its data changed
+    void refreshObstacle(const Unit &unit) noexcept;
 
     /// A copy of what the pathfinding needs, shared until something changes
     pathfinding::MapSnapshot pathfindingSnapshot() const noexcept;

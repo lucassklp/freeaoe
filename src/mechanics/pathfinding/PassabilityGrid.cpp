@@ -133,18 +133,21 @@ void PassabilityGrid::addPart(const size_t key, const Footprint &footprint) noex
 {
     std::unordered_map<size_t, Footprint> &list = footprint.gate ? m_gates : m_obstacles;
     std::unordered_map<size_t, Footprint> &other = footprint.gate ? m_obstacles : m_gates;
+    // The lists are changed before marking them dirty: a gate change rebuilds the gate list from m_gates
     std::unordered_map<size_t, Footprint>::iterator it = other.find(key);
     if (it != other.end()) {
-        markDirty(it->second);
+        const Footprint removed = it->second;
         other.erase(it);
+        markDirty(removed);
     }
     it = list.find(key);
     if (it != list.end()) {
         if (it->second == footprint) {
             return;
         }
-        markDirty(it->second);
+        const Footprint previous = it->second;
         it->second = footprint;
+        markDirty(previous);
     } else {
         list.emplace(key, footprint);
     }
@@ -163,8 +166,9 @@ void PassabilityGrid::removePart(const size_t key) noexcept
     for (std::unordered_map<size_t, Footprint> *list : { &m_obstacles, &m_gates }) {
         std::unordered_map<size_t, Footprint>::iterator it = list->find(key);
         if (it != list->end()) {
-            markDirty(it->second);
+            const Footprint removed = it->second;
             list->erase(it);
+            markDirty(removed);
         }
     }
 }

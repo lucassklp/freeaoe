@@ -71,7 +71,10 @@ public:
     /// Builds in the background what long searches with these rules are
     /// going to need, so the first one doesn't have to wait for it; nothing
     /// without workers
-    void prepare(SearchRules rules) noexcept;
+    PathTicket prepare(SearchRules rules) noexcept;
+
+    /// Until the job is done (doing it here if nobody started it yet)
+    void wait(const PathTicket &ticket) noexcept { if (ticket) { finish(ticket); } }
 
     /// 0 runs every search on the calling thread, right away
     void setWorkerCount(const int count) noexcept;

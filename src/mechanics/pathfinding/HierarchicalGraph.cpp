@@ -615,6 +615,7 @@ SearchResult HierarchicalGraph::find(GridAStar &search, const SearchRules &rules
             step.goal = request.goal;
             step.goalHalfWidth = request.goalHalfWidth;
             step.goalHalfHeight = request.goalHalfHeight;
+            step.goalRadius = request.goalRadius;
         } else {
             step.goal = MapPos(ObstacleCells::centerOf(toCell % graph->m_width), ObstacleCells::centerOf(toCell / graph->m_width));
         }

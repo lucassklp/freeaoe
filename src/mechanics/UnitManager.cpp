@@ -81,7 +81,40 @@ void UnitManager::add(const Unit::Ptr &unit, const MapPos &position)
         m_unitsWithActions.add(unit);
     }
 
+    if (m_pathfindingStarted) {
+        prepareWalker(*unit);
+    }
+
     EventManager::unitCreated(unit.get());
+}
+
+void UnitManager::preparePathfinding()
+{
+    std::vector<pathfinding::PathTicket> jobs;
+    for (const Unit::Ptr &unit : m_units) {
+        if (pathfinding::PathTicket job = prepareWalker(*unit)) {
+            jobs.push_back(std::move(job));
+        }
+    }
+    // The workers build them side by side, and so do we
+    for (const pathfinding::PathTicket &job : jobs) {
+        pathfinding::PathfindingService::Inst().wait(job);
+    }
+    m_pathfindingStarted = true;
+}
+
+pathfinding::PathTicket UnitManager::prepareWalker(const Unit &unit)
+{
+    // One graph for each kind of ground and size of the units that walk
+    const genie::Unit *data = unit.data();
+    if (!data || data->Speed <= 0.f || !m_map) {
+        return nullptr;
+    }
+    const int clearance = pathfinding::HierarchicalGraph::requiredClearance(data->Size.x * Constants::TILE_SIZE_F, data->Size.y * Constants::TILE_SIZE_F);
+    if (!m_pathfindingPrepared.emplace(data->TerrainRestriction, clearance).second) {
+        return nullptr;
+    }
+    return pathfinding::PathfindingService::Inst().prepare(ActionMove::searchRulesFor(unit, *m_map));
 }
 
 void UnitManager::remove(const Unit::Ptr &unit)
