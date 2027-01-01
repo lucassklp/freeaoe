@@ -127,6 +127,10 @@ para você escolher a pasta.
 Numa partida local, Tab troca o jogador que você controla (a fog, os recursos
 e o painel de ações acompanham), então dá para dar ordens aos dois lados.
 
+Um duplo clique numa unidade seleciona todas as unidades do mesmo tipo e do
+mesmo dono que estão na tela. Nos aldeões, são todos os aldeões, seja qual for
+o trabalho de cada um.
+
 ### Partida em rede
 
 1. Suba o servidor. A janela dele é a de espectador (F1 a F8: a visão de cada

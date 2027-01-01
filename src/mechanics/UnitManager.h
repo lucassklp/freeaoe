@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <limits>
 #include <genie/dat/Unit.h>
 #include <map>
@@ -310,6 +311,14 @@ private:
 
     /// The blinking animation thing when it is selected as a target
     std::unordered_map<int, int> m_targetBlinkTimeLeft; // TODO: find a better way to do this
+
+    /// The last unit selected with a click, and when, to spot double clicks
+    std::weak_ptr<Unit> m_lastClickedUnit;
+    std::chrono::steady_clock::time_point m_lastClickTime;
+
+    /// The visible units on screen of the same kind and owner as this one,
+    /// it first
+    UnitVector sameKindOnScreen(const Unit::Ptr &unit, const CameraPtr &camera) const;
 
     /// Actions/task stuff
     UnitSet m_selectedUnits;

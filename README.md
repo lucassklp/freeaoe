@@ -123,6 +123,9 @@ it, opens a dialog for you to pick the folder.
 In a local game, Tab switches which player you control (the fog, the
 resources and the action panel follow), so you can give orders to both sides.
 
+Double-click a unit to select every unit of the same type and owner on
+screen. For villagers, that means all villagers, whatever they are working on.
+
 ### Network match
 
 1. Start the server. Its window is the spectator view (F1 to F8: each

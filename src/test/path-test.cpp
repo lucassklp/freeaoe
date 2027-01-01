@@ -33,6 +33,7 @@
 #include <genie/dat/Unit.h>
 
 #include <chrono>
+#include <thread>
 #include <map>
 #include <queue>
 #include <random>
@@ -2273,6 +2274,77 @@ void testClickingUnits()
     CHECK(attacksAt(inFront + onTreeOnly));
 }
 
+/// A double click on a unit selects the ones of its kind and owner on screen
+void testDoubleClickSelectsSameKind()
+{
+    World world = makeWorld(60, [](World &world, GameState &state) {
+        world.players.push_back(std::make_shared<Player>(2, 1, state.map()));
+        state.setPlayers(world.players, world.players[1]);
+    });
+    REQUIRE(world.state, return);
+    GameState &state = *world.state;
+    UnitManager &units = *state.unitManager();
+    const Player::Ptr &own = world.players[1];
+    const Unit::Ptr archer = spawn(state, own, Archer, 20.5f, 20.5f);
+    const Unit::Ptr archer2 = spawn(state, own, Archer, 17.5f, 21.5f);
+    const Unit::Ptr archer3 = spawn(state, own, Archer, 21.5f, 17.5f);
+    const Unit::Ptr farArcher = spawn(state, own, Archer, 50.5f, 50.5f);
+    const Unit::Ptr enemyArcher = spawn(state, world.players[2], Archer, 23.5f, 23.5f);
+    const Unit::Ptr militia = spawn(state, own, Militia, 17.5f, 17.5f);
+    const Unit::Ptr villager = spawn(state, own, Villager, 24.5f, 18.5f);
+    const Unit::Ptr lumberjack = spawn(state, own, 123, 18.5f, 24.5f);
+    REQUIRE(archer && archer2 && archer3 && farArcher && enemyArcher && militia && villager && lumberjack, return);
+    for (const Unit::Ptr &unit : units.units()) {
+        unit->isVisible = true;
+    }
+
+    CameraPtr camera = std::make_shared<Camera>();
+    camera->setViewportSize(Size(800, 600));
+    camera->setTargetPosition(archer->position());
+    const ScreenPos farAt = camera->absoluteScreenPos(farArcher->position());
+    CHECK(!camera->m_visibleArea.contains(farAt));
+
+    const auto click = [&](const Unit::Ptr &unit) {
+        const ScreenPos at = camera->absoluteScreenPos(unit->position()) + ScreenPos(0, -10);
+        units.selectUnits(ScreenRect(at, Size(1, 1)), camera);
+    };
+    const auto selected = [&](const UnitVector &expected) {
+        const UnitSet &set = units.selected();
+        if (set.size() != expected.size()) {
+            return false;
+        }
+        for (const Unit::Ptr &unit : expected) {
+            if (!set.contains(unit)) {
+                return false;
+            }
+        }
+        return set.first() == expected.front();
+    };
+
+    click(archer);
+    CHECK(selected({archer}));
+    click(archer);
+    std::cout << "  double click on an archer: " << units.selected().size() << " selected" << std::endl;
+    CHECK(selected({archer, archer2, archer3})); // not the enemy's, the militia or the one off screen
+    click(archer);
+    CHECK(selected({archer})); // a third click starts over
+
+    click(archer2);
+    CHECK(selected({archer2})); // another unit: not a double click
+    click(archer);
+    CHECK(selected({archer}));
+
+    click(villager);
+    click(villager);
+    std::cout << "  double click on a villager: " << units.selected().size() << " selected" << std::endl;
+    CHECK(selected({villager, lumberjack})); // a villager at work too
+
+    click(militia);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    click(militia);
+    CHECK(selected({militia})); // too slow
+}
+
 /// Units are drawn facing one of 8 directions: walking at another angle they
 /// look like they slide sideways. Off at an angle in the open, a unit goes
 /// diagonally and then straight, not along a line in between
@@ -2396,6 +2468,7 @@ int main(int argc, char *argv[])
     testRangedWayAround();
     testChaseWalkingTarget();
     testClickingUnits();
+    testDoubleClickSelectsSameKind();
     testGateListFollowsChanges();
     testGateAcrossAges(GateAlongX);
     testGateAcrossAges(GateAlongY);

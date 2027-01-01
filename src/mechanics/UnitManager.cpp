@@ -784,8 +784,24 @@ void UnitManager::selectUnits(const ScreenRect &selectionRect, const CameraPtr &
         newSelection.add(unit);
     }
 
+    // A second click on the same unit soon after: all of its kind on screen
+    bool doubleClick = false;
+    if (isClick && !newSelection.isEmpty()) {
+        const Unit::Ptr clicked = newSelection.first();
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        doubleClick = m_lastClickedUnit.lock() == clicked && now - m_lastClickTime < std::chrono::milliseconds(500);
+        // After a double click the next click starts over
+        m_lastClickedUnit = doubleClick ? std::weak_ptr<Unit>() : std::weak_ptr<Unit>(clicked);
+        m_lastClickTime = now;
+        if (doubleClick) {
+            newSelection.units = sameKindOnScreen(clicked, camera);
+        }
+    } else {
+        m_lastClickedUnit.reset();
+    }
+
     UnitSet newlySelected;
-    if (isClick) {
+    if (isClick && !doubleClick) {
         if (!newSelection.isEmpty()) {
             const Unit::Ptr &mostVisibleUnit = newSelection.first();
             if (!previouslySelected.contains(mostVisibleUnit)) {
@@ -819,11 +835,45 @@ void UnitManager::selectUnits(const ScreenRect &selectionRect, const CameraPtr &
     }
 
 
-    if (isClick) {
+    if (isClick && !doubleClick) {
         setSelectedUnits({newSelection.first()});
     } else {
         setSelectedUnits(std::move(newSelection.units));
     }
+}
+
+UnitVector UnitManager::sameKindOnScreen(const Unit::Ptr &unit, const CameraPtr &camera) const
+{
+    // A villager changes its type with its task (builder, farmer...), but
+    // they are all of the Civilian class
+    const bool villager = unit->data()->Class == genie::Unit::Civilian;
+    const auto sameKind = [&](const Unit &other) {
+        if (villager) {
+            return other.data()->Class == genie::Unit::Civilian;
+        }
+        return other.data()->ID == unit->data()->ID;
+    };
+
+    // On screen: where it stands is in the view, and above the panel at the
+    // bottom (the Engine takes map clicks only above it too)
+    constexpr float PanelTop = 800.f;
+    ScreenRect mapArea = camera->m_visibleArea;
+    mapArea.height = std::min(mapArea.height, PanelTop - mapArea.y);
+
+    UnitVector found = { unit };
+    for (const Unit::Ptr &other : m_units) {
+        if (other == unit || !other->isVisible || !other->isAlive()) {
+            continue;
+        }
+        if (other->playerId() != unit->playerId() || !sameKind(*other)) {
+            continue;
+        }
+        if (!mapArea.contains(camera->absoluteScreenPos(other->position()))) {
+            continue;
+        }
+        found.push_back(other);
+    }
+    return found;
 }
 
 void UnitManager::setMap(const MapPtr &map)
